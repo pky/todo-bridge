@@ -28,6 +28,7 @@ function previousOf(current, overrides = {}) {
 // decisions は記事タイトルから decision（include | hold | exclude）への対応。
 async function collect(raws, decisions = {}, existing = [], {
   hn = [], github = [],
+  fetchGitHubTrending = async onSuccess => { onSuccess(); return github },
 } = {}) {
   const saved = []
   const scraped = []
@@ -73,7 +74,7 @@ async function collect(raws, decisions = {}, existing = [], {
   const replacements = [
     ['firebase-admin', { firestore }],
     ['../lib/news/fetchers/hnFetcher', { fetchHNArticles: async onSuccess => { onSuccess(); return hn } }],
-    ['../lib/news/fetchers/githubTrendingFetcher', { fetchGitHubTrending: async onSuccess => { onSuccess(); return github } }],
+    ['../lib/news/fetchers/githubTrendingFetcher', { fetchGitHubTrending }],
     ['../lib/news/fetchers/rssFetcher', { fetchRSSArticles: async (_limit, onSuccess) => { onSuccess(); return raws } }],
     ['../lib/news/scraper', {
       scrapeArticle: async url => {
@@ -128,6 +129,29 @@ async function collect(raws, decisions = {}, existing = [], {
   }
   return { saved, scraped, triaged, events, queries, today, sourceResult }
 }
+
+test('GitHub が成功を通知せず空配列を返しても HN・RSS を保存し、GitHub を失敗として集計する', async () => {
+  const result = await collect([raw('rss-story')], {}, [], {
+    hn: [raw('hn-story', { source: 'hn', sourceName: 'Hacker News' })],
+    fetchGitHubTrending: async () => [],
+  })
+  assert.deepEqual(result.saved.map(article => article.source).sort(), ['hn', 'rss'])
+  assert.deepEqual(result.sourceResult, { sourcesSucceeded: 2, sourcesFailed: 1 })
+})
+
+test('GitHub の取得が例外を投げても HN・RSS を保存し、GitHub を失敗として集計する', async () => {
+  const result = await collect([raw('rss-story')], {}, [], {
+    hn: [raw('hn-story', { source: 'hn', sourceName: 'Hacker News' })],
+    fetchGitHubTrending: async () => { throw new Error('GitHub の取得に失敗') },
+  })
+  assert.deepEqual(result.saved.map(article => article.source).sort(), ['hn', 'rss'])
+  assert.deepEqual(result.sourceResult, { sourcesSucceeded: 2, sourcesFailed: 1 })
+})
+
+test('全ソースが取得成功を通知したときは取得結果が0件でも成功3件として集計する', async () => {
+  const result = await collect([])
+  assert.deepEqual(result.sourceResult, { sourcesSucceeded: 3, sourcesFailed: 0 })
+})
 
 test('RSS で取得した Zenn・Qiita の記事をいいね数付きで保存する', async t => {
   const zenn = raw('zenn-story', {
