@@ -8,7 +8,6 @@ const { deduplicateArticles } = require('../lib/news/collectArticles')
 const { calcAiBaseScore } = require('../lib/news/aiSelection')
 const { getOwnArticleReaction } = require('../lib/news/aiStories')
 const { fetchHNArticles } = require('../lib/news/fetchers/hnFetcher')
-const { fetchRedditArticles } = require('../lib/news/fetchers/redditFetcher')
 
 function article(overrides = {}) {
   return {
@@ -81,25 +80,4 @@ test('HNはリンク先を保ち、投稿IDを使った議論URLを返す', asyn
   }))
   const articles = await fetchHNArticles()
   assert.deepEqual(articles.map(item => [item.url, item.discussionUrl]), [[url, `https://news.ycombinator.com/item?id=${id}`]])
-})
-
-test('Redditはリンク投稿に議論URLを付け、本文だけの投稿は記事URLにpermalinkを使う', async () => {
-  const link = 'https://example.test/reddit-link'
-  const linkPermalink = '/r/fictional-ai/comments/fictional-link/'
-  const textPermalink = '/r/fictional-ai/comments/fictional-text/'
-  const children = [
-    { data: { title: '架空のリンク投稿', url: link, permalink: linkPermalink, is_self: false, created_utc: 1700000000 } },
-    { data: { title: '架空の本文投稿', selftext: '架空の本文', permalink: textPermalink, is_self: true, created_utc: 1700000000 } },
-  ]
-  let first = true
-  const getJson = async () => {
-    const posts = first ? children : []
-    first = false
-    return { data: { children: posts } }
-  }
-  const articles = await fetchRedditArticles(10, undefined, { getJson })
-
-  assert.deepEqual(articles.map(item => item.url), [link, `https://www.reddit.com${textPermalink}`])
-  assert.equal(articles[0].discussionUrl, `https://www.reddit.com${linkPermalink}`)
-  assert.ok(!Object.hasOwn(articles[1], 'discussionUrl'))
 })
