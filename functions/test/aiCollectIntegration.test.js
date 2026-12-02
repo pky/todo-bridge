@@ -27,7 +27,7 @@ function previousOf(current, overrides = {}) {
 // 収集から保存までを実行するが、通信先と永続化先はすべてメモリー上に置く。
 // decisions は記事タイトルから decision（include | hold | exclude）への対応。
 async function collect(raws, decisions = {}, existing = [], {
-  hn = [], github = [], fetchRedditArticles = async () => [],
+  hn = [], github = [],
 } = {}) {
   const saved = []
   const scraped = []
@@ -75,7 +75,6 @@ async function collect(raws, decisions = {}, existing = [], {
     ['../lib/news/fetchers/hnFetcher', { fetchHNArticles: async onSuccess => { onSuccess(); return hn } }],
     ['../lib/news/fetchers/githubTrendingFetcher', { fetchGitHubTrending: async onSuccess => { onSuccess(); return github } }],
     ['../lib/news/fetchers/rssFetcher', { fetchRSSArticles: async (_limit, onSuccess) => { onSuccess(); return raws } }],
-    ['../lib/news/fetchers/redditFetcher', { fetchRedditArticles }],
     ['../lib/news/scraper', {
       scrapeArticle: async url => {
         scraped.push(url)
@@ -129,35 +128,6 @@ async function collect(raws, decisions = {}, existing = [], {
   }
   return { saved, scraped, triaged, events, queries, today, sourceResult }
 }
-
-test('Reddit の取得が全件失敗しても HN・RSS・GitHub を保存し、失敗元を集計する', async () => {
-  const redditLimits = []
-  const result = await collect([raw('rss-story')], {}, [], {
-    hn: [raw('hn-story', { source: 'hn', sourceName: 'Hacker News' })],
-    github: [raw('github-story', { source: 'github', sourceName: 'GitHub Trending' })],
-    fetchRedditArticles: async limit => {
-      redditLimits.push(limit)
-      // 全取得が失敗すると、取得処理は成功を通知せず空配列を返す。
-      return []
-    },
-  })
-  assert.deepEqual(result.saved.map(article => article.source).sort(), ['github', 'hn', 'rss'])
-  assert.deepEqual(result.sourceResult, { sourcesSucceeded: 3, sourcesFailed: 1 })
-  assert.deepEqual(redditLimits, [10])
-})
-
-test('収集は subreddit ごとの取得上限を10件に指定する', async () => {
-  const redditLimits = []
-  await collect([], {}, [], {
-    fetchRedditArticles: async (limit, onSuccess) => {
-      redditLimits.push(limit)
-      onSuccess()
-      return []
-    },
-  })
-
-  assert.deepEqual(redditLimits, [10])
-})
 
 test('RSS で取得した Zenn・Qiita の記事をいいね数付きで保存する', async t => {
   const zenn = raw('zenn-story', {
