@@ -977,7 +977,7 @@ const priorityOptions = [
               <!-- 表示モード -->
               <div v-else class="flex items-start gap-2">
                 <p
-                  class="flex-1 text-xs sm:text-sm text-fg-secondary whitespace-pre-wrap break-words select-text"
+                  class="flex-1 min-w-0 text-xs sm:text-sm text-fg-secondary whitespace-pre-wrap wrap-anywhere select-text"
                 >
                   {{ note }}
                 </p>
