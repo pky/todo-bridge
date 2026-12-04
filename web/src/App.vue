@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import FirestoreCacheBrokenNotice from '@/components/FirestoreCacheBrokenNotice.vue'
 import ToastNotification from '@/components/ToastNotification.vue'
 import { useAuthStore } from '@/stores/auth'
 // import { useCalendarStore } from '@/stores/calendar' // TODO: カレンダー機能を一時無効化
@@ -61,6 +62,8 @@ onMounted(async () => {
 </script>
 
 <template>
+  <FirestoreCacheBrokenNotice />
+
   <div v-if="authStore.loading" class="min-h-screen flex items-center justify-center">
     <div class="text-fg-subtle">読み込み中...</div>
   </div>
