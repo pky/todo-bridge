@@ -18,7 +18,7 @@ vi.mock('@/stores/auth', () => ({
 }))
 vi.mock('@/composables/useTheme', () => ({ initTheme: () => {} }))
 
-const heading = '端末の保存データが壊れています'
+const heading = '端末の保存データが壊れている可能性があります'
 const assertionMessage = 'FIRESTORE (4.10.0) INTERNAL ASSERTION FAILED: Unexpected state'
 
 function unhandledRejection(reason: unknown) {
@@ -45,8 +45,8 @@ describe('Firestore の端末キャッシュ破損通知', () => {
     await nextTick()
 
     expect(container.querySelector('h2')?.textContent).toBe(heading)
-    expect(container.textContent).toContain('タスクを読み込めません。サーバーのデータは消えていません。下の手順でこのサイトの保存データを消し、ページを再読み込みしてください。')
-    expect(container.textContent).toContain('オフライン中に保存して、まだ送られていない変更は消えます。')
+    expect(container.textContent).toContain('タスクを読み込めません。サーバーのデータは消えていません。まずページを再読み込みしてください。直らないときは、下の手順でこのサイトの保存データを消してから再読み込みしてください。')
+    expect(container.textContent).toContain('オフライン中に保存して、まだ送られていない変更は消えます。消したあとはログインし直してください。')
     expect(Array.from(container.querySelectorAll('li'), step => step.textContent?.trim())).toEqual([
       'Chrome（パソコン）: アドレスバー左端のアイコンを押し、「サイトの設定」を開いて「データを削除」を押す',
       'Safari（Mac）: 「設定」の「プライバシー」で「Webサイトデータを管理」を開き、このサイトを選んで「削除」を押す',
