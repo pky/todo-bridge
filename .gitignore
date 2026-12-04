@@ -72,6 +72,7 @@ doc/**
 internal_docs/
 
 .codexignore
+.yomiyasu/
 
 # Re-include files hidden by global gitignore
 !web/index.html
