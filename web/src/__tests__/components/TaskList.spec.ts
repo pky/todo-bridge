@@ -168,6 +168,44 @@ describe('TaskList', () => {
     )
   })
 
+  it('タスク名の入力欄で Enter を押すとタスクを追加できる', async () => {
+    const wrapper = mount(TaskList, {
+      global: {
+        stubs: {
+          TaskItem: true,
+          DocumentAttachmentPicker: true,
+        },
+      },
+    })
+
+    await wrapper.findAll('button').find((button) => button.text().includes('タスクを追加'))?.trigger('click')
+    await wrapper.get('[data-testid="new-task-name"]').setValue('牛乳を買う')
+    await wrapper.get('[data-testid="new-task-name"]').trigger('keydown', { key: 'Enter' })
+
+    expect(tasksStore.createTask).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '牛乳を買う' }),
+      { waitForCommit: false }
+    )
+  })
+
+  it('日本語変換の確定中の Enter ではタスクを追加しない', async () => {
+    const wrapper = mount(TaskList, {
+      global: {
+        stubs: {
+          TaskItem: true,
+          DocumentAttachmentPicker: true,
+        },
+      },
+    })
+
+    await wrapper.findAll('button').find((button) => button.text().includes('タスクを追加'))?.trigger('click')
+    await wrapper.get('[data-testid="new-task-name"]').setValue('牛乳を買う')
+    await wrapper.get('[data-testid="new-task-name"]').trigger('keydown', { key: 'Enter', isComposing: true })
+    await wrapper.get('[data-testid="new-task-name"]').trigger('keydown', { key: 'Enter', keyCode: 229 })
+
+    expect(tasksStore.createTask).not.toHaveBeenCalled()
+  })
+
   it('OCR処理中は状態を表示し、候補反映を待ってから追加できる', async () => {
     documentsStore.documents[0]!.ocrStatus = 'processing'
     const wrapper = mount(TaskList, {
