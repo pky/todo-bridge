@@ -248,6 +248,13 @@ async function handleAddTask() {
   }
 }
 
+function handleNewTaskNameEnter(event: KeyboardEvent) {
+  // 日本語入力の変換確定の Enter では追加しない。Safari は確定の keydown で isComposing が false になるため keyCode 229 も見る
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  void handleAddTask()
+}
+
 function resetAddForm() {
   newTaskName.value = ''
   newTaskListId.value = ''
@@ -467,6 +474,7 @@ async function handleDeleteCompletedTasks() {
           v-model="newTaskName"
           data-testid="new-task-name"
           @keyup.escape="resetAddForm"
+          @keydown.enter="handleNewTaskNameEnter"
           type="text"
           placeholder="タスク名を入力"
           class="w-full px-3 py-2 border border-line-strong rounded-md focus:outline-none focus:ring-2 focus:ring-accent"
