@@ -21,6 +21,7 @@ export const AI_RSS_FEEDS: FeedConfig[] = [
   { url: 'https://menthas.com/all/rss', name: 'Menthas', generalSource: true, aggregator: true },
   // Simon Willison's blog（LLM実践知見）
   { url: 'https://simonwillison.net/atom/everything/', name: 'Simon Willison', limit: 10 },
+  { url: 'https://claude.dev/rss.xml', name: 'claude.dev Blog' },
   // dev.to タグ別
   { url: 'https://dev.to/feed/tag/claudeai', name: 'dev.to claudeai', limit: 5 },
   { url: 'https://dev.to/feed/tag/llm', name: 'dev.to llm', limit: 5 },

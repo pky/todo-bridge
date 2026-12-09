@@ -23,7 +23,8 @@ const raws = count => Array.from({ length: count }, (_, index) => ({
   publishedAt: new Date('2026-10-28T00:00:00Z'),
 }))
 
-test('AI RSS は5並列で全27フィードを取得し完了順によらず入力順を保つ', async t => {
+test('AI RSS は5並列で全フィードを取得し完了順によらず入力順を保つ', async t => {
+  const feedCount = rss.AI_RSS_FEEDS.length
   let active = 0
   let peak = 0
   let callCount = 0
@@ -48,12 +49,12 @@ test('AI RSS は5並列で全27フィードを取得し完了順によらず入�
 
   const articles = await rss.fetchRSSArticles()
 
-  assert.equal(callCount, 27)
+  assert.equal(callCount, feedCount)
   assert.equal(peak, 5)
   assert.ok(timeouts.every(timeout => timeout === 10000))
-  assert.equal(articles.length, 27)
+  assert.equal(articles.length, feedCount)
   assert.deepEqual(articles.map(article => article.title),
-    Array.from({ length: 27 }, (_, index) => `LLM article ${index}`))
+    Array.from({ length: feedCount }, (_, index) => `LLM article ${index}`))
   assert.deepEqual(articles.map(article => article.sourceName), rss.AI_RSS_FEEDS.map(feed => feed.name))
 })
 
@@ -70,8 +71,9 @@ test('AI RSS は一部のフィードが失敗しても全フィードの取得�
     }] }
   })
   const articles = await rss.fetchRSSArticles()
-  assert.equal(calls, 27)
-  assert.equal(articles.length, 20)
+  const feedCount = rss.AI_RSS_FEEDS.length
+  assert.equal(calls, feedCount)
+  assert.equal(articles.length, feedCount - Math.ceil(feedCount / 4))
 })
 
 test('HN はトップ100件すべてを取得しトップと詳細の通信を10秒に制限する', async t => {
