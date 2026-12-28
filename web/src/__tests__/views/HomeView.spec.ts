@@ -34,7 +34,8 @@ const listsStoreState = reactive({
 
 const tasksStoreState = reactive({
   selectedTaskId: null as string | null,
-  selectedTask: null as { id: string, name: string } | null,
+  committedSelectedTaskId: null as string | null,
+  selectedTask:null as { id: string, name: string } | null,
   searchQuery: '',
 })
 
@@ -78,6 +79,9 @@ vi.mock('@/stores/tasks', () => ({
   useTasksStore: () => ({
     get selectedTaskId() {
       return tasksStoreState.selectedTaskId
+    },
+    get committedSelectedTaskId() {
+      return tasksStoreState.committedSelectedTaskId
     },
     get selectedTask() {
       return tasksStoreState.selectedTask
@@ -196,6 +200,22 @@ describe('HomeView', () => {
     expect(wrapper.find('[aria-label="タスク一覧へ戻る"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="desktop-task-list"]').exists()).toBe(true)
     expect(tasksStoreState.selectedTaskId).toBe('task-1')
+  })
+
+  it('選択中タスクの保存が完了してから関連書類を購読する', async () => {
+    const wrapper = mount(HomeView, {
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } },
+    })
+    tasksStoreState.selectedTaskId = 'task-1'
+    await wrapper.vm.$nextTick()
+    expect(linksSubscribeMock).not.toHaveBeenCalledWith('task-1')
+
+    tasksStoreState.committedSelectedTaskId = 'task-1'
+    await wrapper.vm.$nextTick()
+    expect(linksSubscribeMock).toHaveBeenLastCalledWith('task-1')
+
+    wrapper.unmount()
+    tasksStoreState.committedSelectedTaskId = null
   })
 })
 

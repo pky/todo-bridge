@@ -133,6 +133,14 @@ export const useTasksStore = defineStore('tasks', () => {
     return allTasksCache.value.find((t) => t.id === selectedTaskId.value) || null
   })
 
+  // 一覧に先行表示していて、サーバーへの保存がまだ完了していないタスク
+  const uncommittedTaskIds = ref<Set<string>>(new Set())
+  // 選択中タスクのID。サーバーに保存されるまでは null（ルールがタスクの存在を要求する購読で使う）
+  const committedSelectedTaskId = computed(() => {
+    const id = selectedTaskId.value
+    return id && !uncommittedTaskIds.value.has(id) ? id : null
+  })
+
   // Phase 4: 完了タスクがさらに読み込み可能かどうか
   const hasMoreCompletedTasks = computed(() => {
     const targetListId = currentListId || useListsStore().selectedListId
@@ -1024,6 +1032,8 @@ export const useTasksStore = defineStore('tasks', () => {
       dateModified: nowTimestamp,
     }
 
+    uncommittedTaskIds.value.add(docRef.id)
+
     // UIに即座に反映（optimistic update）
     const isCurrentScopeTarget = targetSpaceId === spaceStore.currentSpaceId
       || (spaceStore.useLegacyPath && (!targetSpaceId || targetSpaceId === spaceStore.currentSpaceId))
@@ -1051,6 +1061,7 @@ export const useTasksStore = defineStore('tasks', () => {
     const commitTask = async (): Promise<void> => {
       try {
         await retryWithBackoff(() => setDoc(docRef, taskData))
+        uncommittedTaskIds.value.delete(docRef.id)
         console.log('[tasks] createTask: write committed', {
           taskId: docRef.id,
           listId,
@@ -1699,6 +1710,7 @@ export const useTasksStore = defineStore('tasks', () => {
   return {
     tasks,
     selectedTaskId,
+    committedSelectedTaskId,
     selectedTask,
     filteredTasks,
     rootTasks,

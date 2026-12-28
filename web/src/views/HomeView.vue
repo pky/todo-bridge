@@ -158,11 +158,15 @@ onUnmounted(() => {
 watch(
   () => tasksStore.selectedTaskId,
   (taskId) => {
-    documentTaskLinksStore.subscribe(taskId)
     if (taskId === null) {
       isDesktopDetailExpanded.value = false
     }
-  },
+  }
+)
+
+watch(
+  () => tasksStore.committedSelectedTaskId,
+  (taskId) => documentTaskLinksStore.subscribe(taskId),
   { immediate: true }
 )
 
@@ -188,7 +192,7 @@ watch(
     if (!await reloadHomeData()) return
     documentsStore.subscribe()
     calendarStore.subscribe()
-    documentTaskLinksStore.subscribe(tasksStore.selectedTaskId)
+    documentTaskLinksStore.subscribe(tasksStore.committedSelectedTaskId)
   }
 )
 
