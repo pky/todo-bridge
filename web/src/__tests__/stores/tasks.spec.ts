@@ -187,6 +187,25 @@ describe('Tasks Store', () => {
     await vi.waitFor(() => expect(setDoc).toHaveBeenCalled())
   })
 
+  it('追加直後に選択したタスクは、保存が完了してから保存済みの選択として扱う', async () => {
+    const { setDoc } = await import('firebase/firestore')
+    let completeSave: () => void = () => {}
+    vi.mocked(setDoc).mockImplementationOnce(() => new Promise<void>((resolve) => { completeSave = resolve }))
+
+    const store = useTasksStore()
+    const taskId = await store.createTask({ name: 'New Task' })
+    store.selectTask(taskId)
+
+    expect(store.selectedTaskId).toBe(taskId)
+    expect(store.committedSelectedTaskId).toBeNull()
+
+    completeSave()
+    await vi.waitFor(() => expect(store.committedSelectedTaskId).toBe(taskId))
+
+    store.selectTask('existing-task')
+    expect(store.committedSelectedTaskId).toBe('existing-task')
+  })
+
   it('createTask は選択中リストがない場合に書き込まない', async () => {
     const { setDoc } = await import('firebase/firestore')
     const listsStore = useListsStore()
