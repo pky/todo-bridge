@@ -54,7 +54,7 @@ async function claimDrafts(db: IDBDatabase, uid: string) {
         const existing = store.get(key)
         existing.onsuccess = () => {
           if (!existing.result) return
-          next = { ...draft, screenId }
+          next = { ...existing.result, screenId }
           store.put(next)
           store.delete(key)
         }
