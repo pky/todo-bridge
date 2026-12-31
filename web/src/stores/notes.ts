@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
-import { buildPersonalSpaceId } from '@/stores/space'
+import { buildPersonalSpaceId, useSpaceStore } from '@/stores/space'
 import { auth } from '@/services/firebase'
 import { deleteDraft, recoverDrafts, persistDraft, screenId } from '@/services/noteDraftStorage'
 import { isNetworkFailure, readBody, saveNote, subscribeNotes } from '@/services/noteRepository'
@@ -35,30 +35,37 @@ function nextDelay(previous = 1000) {
 function readRetry() {
   let timer: number | undefined
   let delay: number | undefined
+  let retry: (() => void) | undefined
   function reset() {
     window.clearTimeout(timer)
     timer = undefined
     delay = undefined
+    retry = undefined
   }
   function schedule(action: () => void) {
     if (timer !== undefined) return
     delay = nextDelay(delay)
-    timer = window.setTimeout(() => {
+    retry = () => {
+      window.clearTimeout(timer)
       timer = undefined
+      retry = undefined
       action()
-    }, delay)
+    }
+    timer = window.setTimeout(retry, delay)
   }
-  return { schedule, reset, pending: () => timer !== undefined }
+  return { schedule, reset, retryNow: () => retry?.(), pending: () => timer !== undefined }
 }
 
 export const useNotesStore = defineStore('notes', () => {
   const account = useAuthStore()
+  const spaces = useSpaceStore()
   const entries = reactive(new Map<string, Entry>())
   const selected = ref<string>()
   const switchedToCopy = ref(false)
   const bodyRetry = readRetry()
   const listRetry = readRetry()
   const recoveryRetry = readRetry()
+  const spaceRetry = readRetry()
   const receivedList = ref(false)
   const current = computed(() => selected.value ? entries.get(selected.value) : undefined)
   const missing = computed(() => receivedList.value && !!selected.value && !current.value)
@@ -76,6 +83,8 @@ export const useNotesStore = defineStore('notes', () => {
   let generation = 0
   let uid = ''
   let spaceId = ''
+  let spaceReady = false
+  let spaceAttempt: symbol | undefined
   let unsubscribe: (() => void) | undefined
   let viewing = false
   let remote = new Map<string, NoteSummary>()
@@ -98,6 +107,9 @@ export const useNotesStore = defineStore('notes', () => {
     stopSubscription()
     bodyRetry.reset()
     recoveryRetry.reset()
+    spaceRetry.reset()
+    spaceReady = false
+    spaceAttempt = undefined
     switchedToCopy.value = false
     for (const entry of entries.values()) window.clearTimeout(entry.timer)
     entries.clear()
@@ -174,8 +186,33 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
+  async function initializeSpace() {
+    if (spaceAttempt || spaceRetry.pending()) return
+    const attempt = Symbol()
+    spaceAttempt = attempt
+    try {
+      await spaces.initSpace(false, { requirePersonal: true })
+    } catch {
+      if (spaceAttempt === attempt) {
+        spaceAttempt = undefined
+        spaceRetry.schedule(() => void initializeSpace())
+      }
+      return
+    }
+    if (spaceAttempt !== attempt) return
+    spaceAttempt = undefined
+    spaceRetry.reset()
+    spaceReady = true
+    subscribe()
+    flushAll()
+  }
+
   function subscribe() {
     if (!viewing || !ready.value || unsubscribe || listRetry.pending()) return
+    if (!spaceReady) {
+      void initializeSpace()
+      return
+    }
     const session = generation
     const stop = subscribeNotes(spaceId, uid, summaries => {
       if (session === generation && unsubscribe === stop) receive(summaries)
@@ -301,6 +338,10 @@ export const useNotesStore = defineStore('notes', () => {
     window.clearTimeout(entry.timer)
     entry.firstInput = undefined
     if (exceedsBodyLimit(entry.draft)) return
+    if (!spaceReady) {
+      void initializeSpace()
+      return
+    }
     if (entry.saving) {
       entry.queued = true
       return
@@ -354,27 +395,29 @@ export const useNotesStore = defineStore('notes', () => {
     if (entry.draft) void flush(entry)
   }
 
-  async function start(userId: string) {
+  function start(userId: string) {
     reset()
     if (!userId) return
     uid = userId
     spaceId = buildPersonalSpaceId(uid)
-    const session = generation
-    const drafts = await recoverDrafts(uid).catch(() => [])
-    if (session !== generation) return
-    await restore(drafts, session)
+    void recover(generation)
   }
 
-  async function restore(drafts: NoteDraft[], session: number) {
-    if (session !== generation) return
+  async function recover(session: number, drafts?: NoteDraft[]) {
     try {
+      drafts ??= await recoverDrafts(uid)
+      if (session !== generation) return
       if (drafts.length) await getValidator()
     } catch {
-      if (session === generation) recoveryRetry.schedule(() => void restore(drafts, session))
+      if (session === generation) recoveryRetry.schedule(() => void recover(session, drafts))
       return
     }
     if (session !== generation) return
     recoveryRetry.reset()
+    restore(drafts)
+  }
+
+  function restore(drafts: NoteDraft[]) {
     for (const draft of drafts) {
       if (draft.uid !== uid || draft.spaceId !== spaceId) continue
       const entry = reactive<Entry>({
@@ -451,6 +494,8 @@ export const useNotesStore = defineStore('notes', () => {
 
   function open(id?: string) {
     viewing = true
+    recoveryRetry.retryNow()
+    spaceRetry.retryNow()
     select(id)
     subscribe()
     if (current.value?.blocked) {
@@ -474,6 +519,10 @@ export const useNotesStore = defineStore('notes', () => {
   }
 
   function online() {
+    recoveryRetry.retryNow()
+    // オフラインで応答待ちの初期化は、再接続後の試行で置き換える。
+    spaceAttempt = undefined
+    spaceRetry.reset()
     listRetry.reset()
     bodyRetry.reset()
     subscribe()

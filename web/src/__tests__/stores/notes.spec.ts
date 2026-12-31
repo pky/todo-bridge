@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useNotesStore } from '@/stores/notes'
 import { recoverDrafts } from '@/services/noteDraftStorage'
 import { saveNote, subscribeNotes } from '@/services/noteRepository'
-import { useSpaceStore } from '@/stores/space'
 import type { NoteDraft } from '@/types/note'
 
 const { user, initSpace } = vi.hoisted(() => ({

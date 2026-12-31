@@ -108,7 +108,12 @@ export const useSpaceStore = defineStore('space', () => {
     }
   }
 
-  async function initSpace(force = false) {
+  function hasPersonalMembership(userId: string) {
+    return memberships.value.some(member =>
+      member.spaceId === buildPersonalSpaceId(userId) && member.status === 'active')
+  }
+
+  async function initSpace(force = false, { requirePersonal = false } = {}) {
     const authStore = useAuthStore()
     if (!authStore.user || authStore.accessMode === 'newsViewer') {
       clear()
@@ -119,11 +124,11 @@ export const useSpaceStore = defineStore('space', () => {
       clear()
     }
 
-    if (initialized.value && !force) {
+    const userId = authStore.user.uid
+    if (initialized.value && !force && (!requirePersonal || hasPersonalMembership(userId))) {
       return
     }
 
-    const userId = authStore.user.uid
     const generation = initializationGeneration
     const membershipCollection = collection(db, 'users', userId, 'memberships')
 
@@ -132,23 +137,27 @@ export const useSpaceStore = defineStore('space', () => {
       if (!isCurrentUser(userId, generation)) return
       if (cachedSnapshot && !cachedSnapshot.empty) {
         applyMembershipSnapshot(cachedSnapshot, userId)
-        void refreshMembershipsInBackground(userId)
-        return
+        if (!requirePersonal || hasPersonalMembership(userId)) {
+          void refreshMembershipsInBackground(userId)
+          return
+        }
       }
     }
 
-    const snapshot = await getServerFirstSnapshot(membershipCollection, userId, generation)
+    // キャッシュが空でも、サーバーにメンバー登録がないとは限らない。
+    const snapshot = requirePersonal
+      ? await getDocsFromServer(membershipCollection)
+      : await getServerFirstSnapshot(membershipCollection, userId, generation)
     if (!snapshot || !isCurrentUser(userId, generation)) return
     applyMembershipSnapshot(snapshot, userId)
 
+    // ノートは個人スペースのメンバー登録が必要なため、移行の失敗を呼び出し元に返す。
+    if (requirePersonal && hasPersonalMembership(userId)) return
     try {
       await maybeMigratePersonalSpace(userId, generation, force)
     } catch (error) {
+      if (requirePersonal) throw error
       console.warn('[spaceStore] Failed to migrate personal space:', error)
-    }
-
-    if (snapshot.empty) {
-      return
     }
   }
 
@@ -180,8 +189,9 @@ export const useSpaceStore = defineStore('space', () => {
       return
     }
 
-    await migrateCurrentUserToPersonalSpaceApi()
+    const result = await migrateCurrentUserToPersonalSpaceApi()
     if (!isCurrentUser(userId, generation)) return
+    if (!result.success) throw new Error('個人スペースへの移行に失敗しました')
 
     personalSpaceMigrationChecked.value = true
     localStorage.setItem(migrationKey, 'true')
