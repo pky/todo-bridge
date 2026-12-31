@@ -1,9 +1,16 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { shallowMount } from '@vue/test-utils'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
+import { inject } from 'vue'
+import { RouterView } from 'vue-router'
+import router from '@/router'
+import * as importService from '@/services/importService'
 import { createPinia, setActivePinia } from 'pinia'
 import SettingsView from '@/views/SettingsView.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useSpaceStore } from '@/stores/space'
+import { useListsStore } from '@/stores/lists'
+import { useTasksStore } from '@/stores/tasks'
+import { getDocsFromServer, writeBatch } from 'firebase/firestore'
 
 const getDocsMock = vi.hoisted(() => vi.fn())
 const getDocMock = vi.hoisted(() => vi.fn())
@@ -25,13 +32,16 @@ const calendarStoreMock = vi.hoisted(() => ({
   autoRegistrationMinConfidence: 0.9,
 }))
 
-vi.mock('vue-router', () => ({
-  useRoute: () => ({ query: routeQueryMock.value }),
-  useRouter: () => ({
-    push: vi.fn(),
-    back: vi.fn(),
-  }),
-}))
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('vue-router')>()
+  return {
+    ...actual,
+    useRoute: () => inject(actual.routeLocationKey, { query: routeQueryMock.value }),
+    useRouter: () => inject(actual.routerKey, { push: vi.fn(), back: vi.fn() }),
+  }
+})
+
+vi.mock('@/stores/notes', () => ({ useNotesStore: vi.fn() }))
 
 vi.mock('@/stores/news', () => ({
   useNewsStore: () => ({
@@ -72,6 +82,8 @@ vi.mock('firebase/firestore', () => ({
   where: vi.fn((...args: unknown[]) => args),
   getDocs: getDocsMock,
   getDoc: getDocMock,
+  getDocsFromServer: vi.fn(),
+  writeBatch: vi.fn(),
 }))
 
 function createDocs(items: Array<{ id: string; data: Record<string, unknown> }>) {
@@ -141,6 +153,122 @@ describe('SettingsView', () => {
         updatedAt: {},
       }),
     })
+  })
+
+  describe('データタブの所属確認', () => {
+    const uid = 'member-1'
+    const scope = { spaceId: 'shared-space', useLegacyPath: false }
+    const data = { lists: [], tasks: [], tags: [], notes: [] }
+    const actions = [
+      { label: 'インポート開始', service: 'importRTMData' },
+      { label: 'バックアップをダウンロード', service: 'exportUserData' },
+      { label: 'このスペースのデータを削除', service: 'clearAllUserData' },
+    ] as const
+
+    beforeEach(() => {
+      useAuthStore().$patch({
+        user: { uid, email: null, displayName: null, photoURL: null },
+        loading: false,
+        accessMode: 'full',
+      })
+      vi.stubGlobal('confirm', () => true)
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+      vi.spyOn(useListsStore(), 'subscribe').mockResolvedValue(undefined)
+      vi.spyOn(useTasksStore(), 'subscribe').mockImplementation(() => {})
+      vi.spyOn(importService, 'importRTMData').mockResolvedValue({
+        success: true, listsImported: 0, tasksImported: 0, tagsImported: 0,
+      })
+      vi.spyOn(importService, 'exportUserData').mockResolvedValue({ ...data, exportedAt: '' })
+      vi.spyOn(importService, 'clearAllUserData').mockResolvedValue({
+        success: true, listsDeleted: 0, tasksDeleted: 0, tagsDeleted: 0,
+      })
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+    })
+
+    it('/import を直接開くと設定画面のデータタブが表示される', async () => {
+      vi.spyOn(useSpaceStore(), 'initSpace').mockResolvedValue(undefined)
+      await router.replace('/import')
+      const wrapper = mount(RouterView, { global: { plugins: [router] } })
+      try {
+        expect(router.currentRoute.value.name).toBe('import')
+        expect(wrapper.getComponent(SettingsView).get('[data-testid="settings-data"]').isVisible()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    async function clickAction(label: string) {
+      routeQueryMock.value = { tab: 'data' }
+      const wrapper = shallowMount(SettingsView)
+      await flushPromises()
+      // マウント時のスペース情報取得と、操作による読み書きを区別する。
+      vi.clearAllMocks()
+      const panel = wrapper.get('[data-testid="settings-data"]')
+      expect(panel.isVisible()).toBe(true)
+      if (label === 'インポート開始') {
+        const input = panel.get('input[type="file"]')
+        const file = new File([JSON.stringify(data)], 'sample.json')
+        Object.defineProperty(input.element, 'files', { value: [file] })
+        await input.trigger('change')
+      }
+      const button = panel.findAll('button').find(item => item.text() === label)
+      if (!button) throw new Error(`ボタンが見つかりません ${label}`)
+      await button.trigger('click')
+      await flushPromises()
+      return wrapper
+    }
+
+    it.each(actions)('$label は所属確認が終わるまで待ち、確定したスペースを使う', async ({ label, service }) => {
+      const space = useSpaceStore()
+      const pending = Promise.withResolvers<void>()
+      vi.spyOn(space, 'initSpace').mockReturnValue(pending.promise)
+      const wrapper = await clickAction(label)
+      try {
+        expect(importService[service]).not.toHaveBeenCalled()
+        space.$patch({ ...scope, initialized: true })
+        pending.resolve()
+        await flushPromises()
+        expect(importService[service]).toHaveBeenCalledTimes(1)
+        if (service === 'importRTMData') {
+          expect(importService.importRTMData).toHaveBeenCalledWith(uid, data, expect.any(Function), scope)
+        } else {
+          expect(importService[service]).toHaveBeenCalledWith(uid, scope)
+        }
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    for (const failure of ['初期化失敗', '所属未確認'] as const) {
+      it.each(actions)(`$label は${failure}時に読み書きせずエラーを表示する`, async ({ label, service }) => {
+        const space = useSpaceStore()
+        const init = vi.spyOn(space, 'initSpace').mockResolvedValueOnce(undefined)
+        if (failure === '初期化失敗') {
+          init.mockRejectedValue(new Error('所属を確認できません'))
+        } else {
+          // 圏外では個人スペースの ID が設定されても所属は未確認のまま。
+          space.$patch({ currentSpaceId: `personal_${uid}`, useLegacyPath: false, initialized: false })
+          init.mockResolvedValue(undefined)
+        }
+        const wrapper = await clickAction(label)
+        try {
+          expect(importService[service]).not.toHaveBeenCalled()
+          expect(getDocsMock).not.toHaveBeenCalled()
+          expect(getDocMock).not.toHaveBeenCalled()
+          expect(getDocsFromServer).not.toHaveBeenCalled()
+          expect(writeBatch).not.toHaveBeenCalled()
+          const error = wrapper.get('[data-testid="settings-data"] .text-danger-strong')
+          expect(error.isVisible()).toBe(true)
+          expect(error.text()).toMatch(/スペース|所属/)
+        } finally {
+          wrapper.unmount()
+        }
+      })
+    }
   })
 
   it('owner にはスペース名変更導線が表示される', async () => {

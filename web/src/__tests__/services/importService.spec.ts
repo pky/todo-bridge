@@ -1,14 +1,19 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { RTMExport } from '@/types/rtm'
+
+const setDocument = vi.hoisted(() => vi.fn())
 
 // Firebase Firestore のモック
 vi.mock('firebase/firestore', () => ({
-  collection: vi.fn(),
+  collection: vi.fn((_db, ...segments: string[]) => segments.join('/')),
   getDocs: vi.fn(),
   writeBatch: vi.fn(() => ({
+    set: setDocument,
     delete: vi.fn(),
     commit: vi.fn().mockResolvedValue(undefined),
   })),
-  doc: vi.fn(),
+  doc: vi.fn((path: string) => ({ path, id: path.split('/').at(-1) })),
+  Timestamp: { fromDate: (date: Date) => date.getTime() },
 }))
 
 vi.mock('@/services/firebase', () => ({
@@ -18,6 +23,63 @@ vi.mock('@/services/firebase', () => ({
 describe('Import Service', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  describe('importRTMData', () => {
+    const uid = 'member-1'
+    const dates = { date_created: 1000, date_modified: 2000 }
+    const data: RTMExport = {
+      config: {
+        username: '', first_name: '', last_name: '', email: '', timezone_id: 'UTC',
+        date_format_month_first: false, time_format_24hr: true,
+      },
+      lists: [{ id: 'list-1', name: 'リスト', ...dates }],
+      tasks: [{
+        id: 'task-1', series_id: 'series-1', list_id: 'list-1', name: 'タスク',
+        priority: 'PN', tags: ['タグ'], date_added: 1000, ...dates,
+      }],
+      tags: [],
+      notes: [],
+    }
+
+    const timestamps = { dateCreated: 1000, dateModified: 2000 }
+    const legacyDocuments = {
+      lists: { name: 'リスト', rtmId: 'list-1', ...timestamps },
+      tasks: {
+        name: 'タスク', rtmId: 'task-1', listId: 'lists', parentId: null,
+        priority: 4, tags: ['タグ'], dueDate: null, startDate: null, repeat: null,
+        notes: [], url: null, completed: false, dateCompleted: null, ...timestamps,
+      },
+      tags: { name: 'タグ' },
+    }
+
+    async function importDocuments(scope: { spaceId?: string; useLegacyPath: boolean }) {
+      const { importRTMData } = await import('@/services/importService')
+      const result = await importRTMData(uid, data, undefined, scope)
+      expect(result.success).toBe(true)
+      expect(setDocument).toHaveBeenCalledTimes(3)
+    }
+
+    it.each(['lists', 'tasks', 'tags'] as const)('スペースの %s に公開範囲と編集権限を保存する', async (name) => {
+      const spaceId = 'shared-space'
+      await importDocuments({ spaceId, useLegacyPath: false })
+      expect(setDocument).toHaveBeenCalledWith({ path: `spaces/${spaceId}/${name}`, id: name }, expect.objectContaining({
+        spaceId,
+        visibleToMemberIds: [uid],
+        editableByMemberIds: [uid],
+        ...(name === 'tasks' ? { deleted: false } : {}),
+      }))
+    })
+
+    it.each([
+      { spaceId: 'shared-space', useLegacyPath: true },
+      { useLegacyPath: false },
+    ])('旧保存先では既存の項目だけを保存する %j', async (scope) => {
+      await importDocuments(scope)
+      for (const name of ['lists', 'tasks', 'tags'] as const) {
+        expect(setDocument).toHaveBeenCalledWith({ path: `users/${uid}/${name}`, id: name }, legacyDocuments[name])
+      }
+    })
   })
 
   describe('clearAllUserData', () => {
