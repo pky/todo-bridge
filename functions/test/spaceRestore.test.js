@@ -440,6 +440,24 @@ for (const [label, later] of [
   })
 }
 
+for (const [collection, label] of [['tags', 'タグ'], ['lists', 'リスト']]) {
+  test('退避後に物理削除された' + label + 'は再作成せずスキップに数える', async t => {
+    const path = root + '/' + collection + '/item'
+    const state = setup(t, {
+      [collection]: [{ id: 'item', data: { name: '保存時' } }],
+    }, { [path]: { name: '退避時' } })
+    state.afterSave = () => {
+      t.mock.timers.tick(1)
+      assert.ok(state.documents.delete(path))
+    }
+
+    const result = await run('restoreSpaceBackup')
+    assert.deepEqual({ exists: state.documents.has(path), ...result }, {
+      exists: false, restored: empty, skipped: 1,
+    })
+  })
+}
+
 test('6 入れ子と配列の日時だけを Timestamp に復元する', async t => {
   const time = { _seconds: 1234567890, _nanoseconds: 123456789 }
   const map = { ...time, label: 'メモ' }
