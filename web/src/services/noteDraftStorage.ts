@@ -58,8 +58,6 @@ async function claimDrafts(db: IDBDatabase, uid: string) {
           store.put(next)
           store.delete(key)
         }
-      }).catch(() => {
-        next = undefined
       })
       if (next) claimed.push(next)
     })

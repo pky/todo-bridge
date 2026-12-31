@@ -151,12 +151,11 @@ export const useSpaceStore = defineStore('space', () => {
     if (!snapshot || !isCurrentUser(userId, generation)) return
     applyMembershipSnapshot(snapshot, userId)
 
-    // ノートは個人スペースのメンバー登録が必要なため、移行の失敗を呼び出し元に返す。
-    if (requirePersonal && hasPersonalMembership(userId)) return
     try {
       await maybeMigratePersonalSpace(userId, generation, force)
     } catch (error) {
-      if (requirePersonal) throw error
+      // ノートの利用に必要な個人メンバー登録がない場合は、初期化を再試行する。
+      if (requirePersonal && !hasPersonalMembership(userId)) throw error
       console.warn('[spaceStore] Failed to migrate personal space:', error)
     }
   }

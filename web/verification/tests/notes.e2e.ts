@@ -6,12 +6,20 @@ const title = '観察記録'
 const initialText = '最初の記録'
 const noteId = 'original'
 const firestoreRequests = `${firestoreOrigin}/**`
+const functionsOrigin = 'http://127.0.0.1:15001'
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,authorization',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
 
 function paragraph(text: string) {
   return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] }
 }
 
-async function prepareSpace(uid: string) {
+async function prepareSpace(uid: string, browser: Browser) {
+  await browser.route(`${functionsOrigin}/**/migrateCurrentUserToPersonalSpace`, async (route) => {
+    await route.fulfill({ json: { data: { success: true } }, headers: corsHeaders })
+  })
   const spaceId = `personal_${uid}`
   const space = `spaces/${spaceId}`
   const membership = { role: 'owner', status: 'active' }
@@ -61,7 +69,7 @@ async function resumeFirestore(browser: Browser) {
 }
 
 test('見出し・箇条書き・太字を自動保存し、再読み込み後も表示する', async ({ app, browser, screen, demoUser }) => {
-  const space = await prepareSpace(demoUser.uid)
+  const space = await prepareSpace(demoUser.uid, browser)
   await app.open('/notes')
   await screen.getByRole('button', '新しいノート').tap()
   const note = editor(screen)
@@ -98,7 +106,7 @@ test('見出し・箇条書き・太字を自動保存し、再読み込み後�
 })
 
 test('古い版からの保存は元の本文を保持し、控えを1件だけ作る', async ({ app, browser, screen, demoUser }) => {
-  const space = await prepareSpace(demoUser.uid)
+  const space = await prepareSpace(demoUser.uid, browser)
   await seedNote(space, demoUser.uid)
   await browser.setViewport({ width: 1440, height: 900 })
   await app.open(`/notes/${noteId}`)
@@ -148,7 +156,7 @@ test('古い版からの保存は元の本文を保持し、控えを1件だけ�
 })
 
 test('通信断の下書きを再読み込み後も保持し、復旧すると保存する', async ({ app, browser, screen, demoUser }) => {
-  const space = await prepareSpace(demoUser.uid)
+  const space = await prepareSpace(demoUser.uid, browser)
   await seedNote(space, demoUser.uid)
   await app.open(`/notes/${noteId}`)
   const note = editor(screen)
@@ -169,7 +177,7 @@ test('通信断の下書きを再読み込み後も保持し、復旧すると�
 })
 
 test('別画面の保存を反映した後に取り消しても、最新の本文を保持する', async ({ app, browser, screen, demoUser }) => {
-  const space = await prepareSpace(demoUser.uid)
+  const space = await prepareSpace(demoUser.uid, browser)
   await seedNote(space, demoUser.uid)
   await app.open(`/notes/${noteId}`)
   const note = editor(screen)
@@ -215,7 +223,7 @@ test('別画面の保存を反映した後に取り消しても、最新の本�
 })
 
 test('古い版からごみ箱に入れると、控えを作らず最新の本文を保持する', async ({ app, browser, screen, demoUser }) => {
-  const space = await prepareSpace(demoUser.uid)
+  const space = await prepareSpace(demoUser.uid, browser)
   await seedNote(space, demoUser.uid)
   await browser.setViewport({ width: 1440, height: 900 })
   await app.open(`/notes/${noteId}`)
