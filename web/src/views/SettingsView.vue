@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, watch } from 'vue'
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, getDocsFromServer, query, where } from 'firebase/firestore'
 import type { SpaceMember, SpaceMeta } from '@/types'
 import { useCalendarStore } from '@/stores/calendar'
 import { useAuthStore } from '@/stores/auth'
@@ -15,6 +15,7 @@ import {
 } from '@/services/cloudFunctionsService'
 import { db } from '@/services/firebase'
 import ThemeSection from '@/components/settings/ThemeSection.vue'
+import SpaceRestoreSection from '@/components/settings/SpaceRestoreSection.vue'
 import {
   clearAllUserData,
   exportUserData,
@@ -246,6 +247,21 @@ async function reloadScopedData(): Promise<void> {
   tasksStore.unsubscribe()
   await listsStore.subscribe()
   tasksStore.subscribe()
+}
+
+async function reloadAfterRestore(): Promise<void> {
+  const spaceId = spaceStore.currentSpaceId
+  const uid = authStore.user?.uid
+  if (!spaceId || !uid || spaceStore.useLegacyPath) return
+
+  // ストアがキャッシュを読む前に、リストとタグをサーバーから取得する
+  const visible = where('visibleToMemberIds', 'array-contains', uid)
+  await Promise.all([
+    getDocsFromServer(query(spaceStore.getCollectionRef('lists'), visible)),
+    getDocsFromServer(query(spaceStore.getCollectionRef('tags'), visible)),
+  ])
+  if (spaceStore.currentSpaceId !== spaceId || authStore.user?.uid !== uid || spaceStore.useLegacyPath) return
+  await reloadScopedData()
 }
 
 async function handleImport(): Promise<void> {
@@ -900,6 +916,13 @@ async function handleRunDataMigration(): Promise<void> {
         class="space-y-6"
         data-testid="settings-data"
       >
+        <SpaceRestoreSection
+          v-if="spaceStore.currentSpaceId && !spaceStore.useLegacyPath && currentMembership?.role === 'owner' && currentMembership.status === 'active'"
+          :key="spaceStore.currentSpaceId"
+          :space-id="spaceStore.currentSpaceId"
+          :active="activeSettingsTab === 'data'"
+          :reload-scoped-data="reloadAfterRestore"
+        />
         <!-- インポートとデータ更新 -->
         <section class="bg-surface rounded-lg border border-line overflow-hidden">
         <div class="px-4 py-3 border-b border-line-subtle">

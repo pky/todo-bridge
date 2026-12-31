@@ -2,6 +2,44 @@ import { httpsCallable } from 'firebase/functions'
 import { functions } from './firebaseFunctions'
 import { useSpaceStore } from '@/stores/space'
 
+export interface SpaceBackup {
+  id: string
+  beforeRestore: boolean
+}
+
+export interface RestoreCounts {
+  tasks: number
+  lists: number
+  tags: number
+}
+
+export interface RestorePreview {
+  missing: RestoreCounts
+  changed: RestoreCounts
+}
+
+export async function listSpaceBackups(spaceId: string) {
+  const callable = httpsCallable<{ spaceId: string }, { backups: SpaceBackup[] }>(
+    functions, 'listSpaceBackups'
+  )
+  return (await callable({ spaceId })).data
+}
+
+export async function previewSpaceRestore(spaceId: string, backupId: string) {
+  const callable = httpsCallable<{ spaceId: string; backupId: string }, RestorePreview>(
+    functions, 'previewSpaceRestore', { timeout: 540000 }
+  )
+  return (await callable({ spaceId, backupId })).data
+}
+
+export async function restoreSpaceBackup(spaceId: string, backupId: string, includeChanged: boolean) {
+  const callable = httpsCallable<
+    { spaceId: string; backupId: string; includeChanged: boolean },
+    { restored: RestoreCounts; skipped: number }
+  >(functions, 'restoreSpaceBackup', { timeout: 540000 })
+  return (await callable({ spaceId, backupId, includeChanged })).data
+}
+
 // スマートリストのカウント型
 export interface SmartListCounts {
   today: number

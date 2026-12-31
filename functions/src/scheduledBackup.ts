@@ -11,6 +11,7 @@ import { resolveCallerUserId } from './sharedTypes'
 
 const db = admin.firestore()
 const storage = admin.storage()
+export const backupIdPattern = /^\d{4}-\d{2}-\d{2}(?:T\d{6}Z)?$/
 
 interface BackupResult {
   userId: string
@@ -81,8 +82,8 @@ async function exportCollection(
 /**
  * スペースの全コレクションをCloud Storageに保存
  */
-async function backupSpace(
-  space: FirebaseFirestore.QueryDocumentSnapshot,
+export async function backupSpace(
+  space: Pick<FirebaseFirestore.DocumentSnapshot, 'id' | 'ref' | 'data'>,
   date: string
 ): Promise<Record<string, number>> {
   const collections: Record<string, BackupDocument[]> = {}
@@ -95,16 +96,18 @@ async function backupSpace(
     spaceId: space.id,
     space: space.data(),
     collections,
-  })
+  }, date.includes('T'))
 
   return Object.fromEntries(
     Object.entries(collections).map(([name, documents]) => [name, documents.length])
   )
 }
 
-async function saveJson(filePath: string, data: unknown): Promise<void> {
+async function saveJson(filePath: string, data: unknown, createOnly = false): Promise<void> {
   await storage.bucket().file(filePath).save(JSON.stringify(data, null, 2), {
     contentType: 'application/json',
+    // 同じ秒に始まった復元で、先に保存した退避ファイルを上書きしない
+    ...(createOnly && { preconditionOpts: { ifGenerationMatch: 0 } }),
     metadata: {
       cacheControl: 'no-cache',
     },
@@ -135,17 +138,16 @@ async function cleanupOldBackups(directory: string): Promise<number> {
   const bucket = storage.bucket()
   const [files] = await bucket.getFiles({ prefix: `backups/${directory}/` })
 
-  const cutoffDate = new Date()
-  cutoffDate.setDate(cutoffDate.getDate() - 7)
+  const cutoff = new Date()
+  cutoff.setUTCDate(cutoff.getUTCDate() - 6)
+  const firstRetainedDay = cutoff.toISOString().slice(0, 10)
 
   let deletedCount = 0
 
   for (const file of files) {
-    const fileName = file.name.split('/').pop() || ''
-    const dateStr = fileName.replace('.json', '')
-    const fileDate = new Date(dateStr)
-
-    if (fileDate < cutoffDate) {
+    const name = file.name.slice(`backups/${directory}/`.length)
+    const id = name.slice(0, -5)
+    if (name.endsWith('.json') && backupIdPattern.test(id) && id.slice(0, 10) < firstRetainedDay) {
       await file.delete()
       deletedCount++
     }
