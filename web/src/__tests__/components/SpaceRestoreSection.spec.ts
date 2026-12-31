@@ -66,3 +66,57 @@ it('日付を選び直しても最新の件数で確認し、復元後に表示�
     vi.unstubAllGlobals()
   }
 })
+
+async function restoreAndReadStatus() {
+  const backup = { id: '2026-06-15', beforeRestore: false }
+  calls.listSpaceBackups.mockResolvedValueOnce({ data: { backups: [backup] } })
+  calls.previewSpaceRestore.mockResolvedValueOnce({ data: {
+    missing: { tasks: 5, lists: 1, tags: 0 },
+    changed: { tasks: 0, lists: 0, tags: 0 },
+  } })
+  vi.stubGlobal('confirm', () => true)
+  const wrapper = mount(SpaceRestoreSection, {
+    props: { spaceId: 'blue', reloadScopedData: vi.fn() },
+  })
+  try {
+    await flushPromises()
+    await wrapper.get('select').setValue(backup.id)
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    return wrapper.get('[role="status"]').text()
+  } finally {
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+}
+
+it.each([
+  { skipped: 0, notice: '' },
+  { skipped: 1, notice: '復元中に変更された 1件は、そのまま残しました。' },
+  { skipped: 2, notice: '復元中に変更された 2件は、そのまま残しました。' },
+])('復元中の変更が$skipped件のとき、完了文に続けて必要な案内だけを表示する', async ({ skipped, notice }) => {
+  const restored = { tasks: 5 - skipped, lists: 1, tags: 0 }
+  calls.restoreSpaceBackup.mockResolvedValueOnce({ data: { restored, skipped } })
+  const status = await restoreAndReadStatus()
+  expect(status.replace(/\s+/g, '')).toBe(
+    (`タスク ${restored.tasks}件、リスト 1件、タグ 0件を戻しました` + notice).replace(/\s+/g, ''),
+  )
+})
+
+it.each(['internal', 'deadline-exceeded'])('サーバーの文がない %s では再試行を案内する', async code => {
+  calls.restoreSpaceBackup.mockRejectedValueOnce(Object.assign(new Error(code), {
+    code: `functions/${code}`,
+  }))
+  expect(await restoreAndReadStatus()).toBe('処理に失敗しました。時間をおいて、もう一度試してください。')
+})
+
+it.each([
+  { code: 'unavailable', message: '今の状態を保存できなかったため、復元を中止しました。' },
+  { code: 'aborted', message: '復元が途中で止まりました。もう一度復元すると、残りが戻ります。' },
+])('復元が $code で失敗したらサーバーの文を表示する', async ({ code, message }) => {
+  calls.restoreSpaceBackup.mockRejectedValueOnce(Object.assign(new Error(message), {
+    code: `functions/${code}`,
+  }))
+  expect(await restoreAndReadStatus()).toBe(message)
+})

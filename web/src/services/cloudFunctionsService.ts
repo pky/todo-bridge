@@ -35,7 +35,7 @@ export async function previewSpaceRestore(spaceId: string, backupId: string) {
 export async function restoreSpaceBackup(spaceId: string, backupId: string, includeChanged: boolean) {
   const callable = httpsCallable<
     { spaceId: string; backupId: string; includeChanged: boolean },
-    { restored: RestoreCounts }
+    { restored: RestoreCounts; skipped: number }
   >(functions, 'restoreSpaceBackup', { timeout: 540000 })
   return (await callable({ spaceId, backupId, includeChanged })).data
 }

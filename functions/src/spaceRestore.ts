@@ -66,7 +66,11 @@ function restoreTimestamps(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(restoreTimestamps)
   if (!isMap(value)) return value
   const { _seconds, _nanoseconds } = value
-  if (Object.keys(value).length === 2 && typeof _seconds === 'number' && typeof _nanoseconds === 'number') {
+  if (Object.keys(value).length === 2 &&
+    typeof _seconds === 'number' && Number.isInteger(_seconds) &&
+    _seconds >= -62135596800 && _seconds <= 253402300799 &&
+    typeof _nanoseconds === 'number' && Number.isInteger(_nanoseconds) &&
+    _nanoseconds >= 0 && _nanoseconds <= 999999999) {
     return new admin.firestore.Timestamp(_seconds, _nanoseconds)
   }
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, restoreTimestamps(item)]))
@@ -112,25 +116,54 @@ async function readBackup(spaceId: string, backupId: unknown) {
   }
 }
 
-function classify(name: Collection, saved: Data, current: Data | undefined) {
-  if (!current) return saved.deleted === true ? 'same' : 'missing'
-  if (current.deleted === true && saved.deleted !== true) return 'missing'
+function canEdit(data: Data, uid: string) {
+  return Array.isArray(data.editableByMemberIds) && data.editableByMemberIds.includes(uid)
+}
+
+function prepareRestore(
+  name: Collection, saved: Data, current: Data | undefined, uid: string, personal: boolean
+) {
+  if (saved.deleted === true) return
+  if (!personal && (!canEdit(saved, uid) || (current && !canEdit(current, uid)))) return
+
+  const data = { ...saved }
+  if (current) {
+    for (const field of ['visibleToMemberIds', 'editableByMemberIds']) {
+      if (field in current) data[field] = current[field]
+      else delete data[field]
+    }
+  }
   if (name === 'lists') {
     // 未完了件数はタスクの更新トリガーが管理する
-    saved = { ...saved, incompleteTaskCount: current.incompleteTaskCount }
-    current = { ...current, incompleteTaskCount: current.incompleteTaskCount }
+    data.incompleteTaskCount = current?.incompleteTaskCount ?? 0
+    if (current) current = { ...current, incompleteTaskCount: data.incompleteTaskCount }
   }
-  return isDeepStrictEqual(saved, current) ? 'same' : 'changed'
+  if (!current || current.deleted === true) return { kind: 'missing', data }
+  if (!isDeepStrictEqual(data, current)) return { kind: 'changed', data }
+  return undefined
+}
+
+function logFailure(operation: string, error: unknown) {
+  // エラーメッセージには書き込み対象の値が含まれることがある
+  const code = isMap(error) && error.code
+  console.error(operation, {
+    name: error instanceof Error ? error.name : 'Error',
+    code: typeof code === 'number' || (typeof code === 'string' && /^[A-Z_\d-]+$/.test(code))
+      ? code : undefined,
+  })
 }
 
 async function processBackup(
   space: FirebaseFirestore.DocumentReference,
+  member: FirebaseFirestore.DocumentReference,
   entries: Record<Collection, Entry[]>,
-  restore?: { member: FirebaseFirestore.DocumentReference; includeChanged: boolean }
+  personal: boolean,
+  restore?: { readTime: FirebaseFirestore.Timestamp; includeChanged: boolean }
 ) {
   const missing = counts()
   const changed = counts()
   const restored = counts()
+  let skipped = 0
   for (const name of collections) {
     const collection = space.collection(name)
     for (let start = 0; start < entries[name].length; start += 200) {
@@ -139,40 +172,43 @@ async function processBackup(
       if (!restore) {
         const snapshots = await db.getAll(...refs)
         snapshots.forEach((snapshot, index) => {
-          const result = classify(name, group[index].data, snapshot.data())
-          if (result === 'missing') missing[name]++
-          if (result === 'changed') changed[name]++
+          const result = prepareRestore(name, group[index].data, snapshot.data(), member.id, personal)
+          if (result?.kind === 'missing') missing[name]++
+          if (result?.kind === 'changed') changed[name]++
         })
         continue
       }
 
       // 再試行で二重に数えないよう、確定したトランザクションの件数だけを加算する
-      restored[name] += await db.runTransaction(async tx => {
-        requireOwner(await tx.get(restore.member))
+      const result = await db.runTransaction(async tx => {
+        requireOwner(await tx.get(member))
         const snapshots = await tx.getAll(...refs)
         let written = 0
+        let skipped = 0
         snapshots.forEach((snapshot, index) => {
-          const saved = group[index].data
-          const current = snapshot.data()
-          const result = classify(name, saved, current)
-          if (result === 'same' || (result === 'changed' && !restore.includeChanged)) return
-          const data = name === 'lists'
-            ? { ...saved, incompleteTaskCount: current?.incompleteTaskCount ?? 0 }
-            : saved
-          tx.set(snapshot.ref, data)
+          const target = prepareRestore(name, group[index].data, snapshot.data(), member.id, personal)
+          if (!target || (target.kind === 'changed' && !restore.includeChanged)) return
+          if (snapshot.updateTime && snapshot.updateTime.valueOf() > restore.readTime.valueOf()) {
+            skipped++
+            return
+          }
+          tx.set(snapshot.ref, target.data)
           written++
         })
-        return written
+        return { written, skipped }
       })
+      restored[name] += result.written
+      skipped += result.skipped
     }
   }
-  return { missing, changed, restored }
+  return { missing, changed, restored, skipped }
 }
 
 export const previewSpaceRestore = callable.https.onCall(async (data, context) => {
-  const { space, backupId } = await authorize(data, context, true)
+  const { space, member, backupId } = await authorize(data, context, true)
   const entries = await readBackup(space.id, backupId)
-  const { missing, changed } = await processBackup(space, entries)
+  const personal = (await space.get()).get('type') === 'personal'
+  const { missing, changed } = await processBackup(space, member, entries, personal)
   return { missing, changed }
 })
 
@@ -182,7 +218,22 @@ export const restoreSpaceBackup = callable.https.onCall(async (data, context) =>
   const snapshot = await space.get()
   if (!snapshot.exists) throw new HttpsError('failed-precondition', 'スペースが見つかりません。')
   const timestamp = new Date().toISOString().slice(0, 19).replace(/:/g, '') + 'Z'
-  await backupSpace(snapshot, timestamp)
-  const { restored } = await processBackup(space, entries, { member, includeChanged })
-  return { restored }
+  try {
+    await backupSpace(snapshot, timestamp)
+  } catch (error) {
+    logFailure('復元前の保存に失敗しました', error)
+    if (error instanceof HttpsError) throw error
+    throw new HttpsError('unavailable', '今の状態を保存できなかったため、復元を中止しました。')
+  }
+  try {
+    const personal = snapshot.get('type') === 'personal'
+    const { restored, skipped } = await processBackup(space, member, entries, personal, {
+      readTime: snapshot.readTime, includeChanged,
+    })
+    return { restored, skipped }
+  } catch (error) {
+    logFailure('復元の書き込みに失敗しました', error)
+    if (error instanceof HttpsError) throw error
+    throw new HttpsError('aborted', '復元が途中で止まりました。もう一度復元すると、残りが戻ります。')
+  }
 })

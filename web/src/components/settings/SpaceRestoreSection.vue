@@ -21,6 +21,7 @@ const preview = ref<RestorePreview>()
 const includeChanged = ref(false)
 const restoring = ref(false)
 const message = ref('')
+const skipped = ref(0)
 const error = ref('')
 let request = 0
 
@@ -48,13 +49,20 @@ const canRestore = computed(() => preview.value && !restoring.value &&
 
 function showError(reason: unknown) {
   message.value = ''
-  error.value = reason instanceof Error && reason.message ? reason.message : '処理に失敗しました。'
+  const detail = reason instanceof Error ? reason.message.trim() : ''
+  const code = reason instanceof Error && 'code' in reason && typeof reason.code === 'string'
+    ? reason.code.toLowerCase().replace(/^functions\//, '')
+    : ''
+  error.value = !detail || detail.toLowerCase() === code
+    ? '処理に失敗しました。時間をおいて、もう一度試してください。'
+    : detail
 }
 
 function resetSelection() {
   preview.value = undefined
   includeChanged.value = false
   message.value = ''
+  skipped.value = 0
   error.value = ''
 }
 
@@ -101,11 +109,12 @@ async function restore() {
   restoring.value = true
   error.value = ''
   try {
-    const { restored } = await restoreSpaceBackup(props.spaceId, selected.id, includeChanged.value)
+    const result = await restoreSpaceBackup(props.spaceId, selected.id, includeChanged.value)
     if (current !== request) return
     resetSelection()
     backupId.value = ''
-    message.value = `${formatCounts(restored)}を戻しました`
+    message.value = `${formatCounts(result.restored)}を戻しました`
+    skipped.value = result.skipped
     await props.reloadScopedData()
   } catch (reason) {
     if (current === request) {
@@ -160,6 +169,7 @@ onBeforeUnmount(() => { request++ })
       <div role="status" class="min-h-5">
         <p v-if="preview && !canRestore && !restoring">戻すものはありません</p>
         <p v-if="message">{{ message }}</p>
+        <p v-if="skipped > 0">復元中に変更された {{ skipped }}件は、そのまま残しました。</p>
         <p v-if="error" class="text-danger">{{ error }}</p>
       </div>
     </div>

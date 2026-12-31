@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref, onMounted, onUnmounted, watch } from 'vue'
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocs, getDocsFromServer, query, where } from 'firebase/firestore'
 import type { SpaceMember, SpaceMeta } from '@/types'
 import { useCalendarStore } from '@/stores/calendar'
 import { useAuthStore } from '@/stores/auth'
@@ -247,6 +247,21 @@ async function reloadScopedData(): Promise<void> {
   tasksStore.unsubscribe()
   await listsStore.subscribe()
   tasksStore.subscribe()
+}
+
+async function reloadAfterRestore(): Promise<void> {
+  const spaceId = spaceStore.currentSpaceId
+  const uid = authStore.user?.uid
+  if (!spaceId || !uid || spaceStore.useLegacyPath) return
+
+  // ストアがキャッシュを読む前に、リストとタグをサーバーから取得する
+  const visible = where('visibleToMemberIds', 'array-contains', uid)
+  await Promise.all([
+    getDocsFromServer(query(spaceStore.getCollectionRef('lists'), visible)),
+    getDocsFromServer(query(spaceStore.getCollectionRef('tags'), visible)),
+  ])
+  if (spaceStore.currentSpaceId !== spaceId || authStore.user?.uid !== uid || spaceStore.useLegacyPath) return
+  await reloadScopedData()
 }
 
 async function handleImport(): Promise<void> {
@@ -906,7 +921,7 @@ async function handleRunDataMigration(): Promise<void> {
           :key="spaceStore.currentSpaceId"
           :space-id="spaceStore.currentSpaceId"
           :active="activeSettingsTab === 'data'"
-          :reload-scoped-data="reloadScopedData"
+          :reload-scoped-data="reloadAfterRestore"
         />
         <!-- インポートとデータ更新 -->
         <section class="bg-surface rounded-lg border border-line overflow-hidden">
