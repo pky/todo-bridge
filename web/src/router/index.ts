@@ -19,7 +19,7 @@ const router = createRouter({
     {
       path: '/import',
       name: 'import',
-      component: () => import('@/views/ImportView.vue'),
+      component: () => import('@/views/SettingsView.vue'),
       meta: { requiresAuth: true },
     },
     {

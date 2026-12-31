@@ -30,11 +30,16 @@ export interface ImportResult {
 
 const BATCH_SIZE = 400 // Firestoreのバッチ上限は500
 
-function getScopedCollection(name: 'lists' | 'tasks' | 'tags', userId: string, scope?: ImportScope) {
-  if (!scope?.spaceId || scope.useLegacyPath) {
-    return collection(db, 'users', userId, name)
+function getScopedCollections(userId: string, scope?: ImportScope) {
+  const spaceId = scope?.useLegacyPath ? null : scope?.spaceId
+  const parent = spaceId ? 'spaces' : 'users'
+  const parentId = spaceId || userId
+  return {
+    spaceId,
+    listsCollection: collection(db, parent, parentId, 'lists'),
+    tasksCollection: collection(db, parent, parentId, 'tasks'),
+    tagsCollection: collection(db, parent, parentId, 'tags'),
   }
-  return collection(db, 'spaces', scope.spaceId, name)
 }
 
 /**
@@ -47,9 +52,10 @@ export async function importRTMData(
   scope?: ImportScope
 ): Promise<ImportResult> {
   try {
-    const listsCollection = getScopedCollection('lists', userId, scope)
-    const tasksCollection = getScopedCollection('tasks', userId, scope)
-    const tagsCollection = getScopedCollection('tags', userId, scope)
+    const { spaceId, listsCollection, tasksCollection, tagsCollection } = getScopedCollections(userId, scope)
+    const permissions = spaceId
+      ? { spaceId, visibleToMemberIds: [userId], editableByMemberIds: [userId] }
+      : {}
 
     // 1. リストをインポート
     onProgress?.({ phase: 'lists', current: 0, total: data.lists.length, message: 'リストをインポート中...' })
@@ -66,6 +72,7 @@ export async function importRTMData(
         const docRef = doc(listsCollection)
 
         batch.set(docRef, {
+          ...permissions,
           name: converted.name,
           dateCreated: Timestamp.fromDate(converted.dateCreated),
           dateModified: Timestamp.fromDate(converted.dateModified),
@@ -114,6 +121,8 @@ export async function importRTMData(
         }
 
         batch.set(docRef, {
+          ...permissions,
+          ...(spaceId ? { deleted: false } : {}),
           name: converted.name,
           listId: converted.listId,
           parentId: null, // 最初はnull、後で更新
@@ -167,7 +176,7 @@ export async function importRTMData(
 
       for (const tagName of chunk) {
         const docRef = doc(tagsCollection)
-        batch.set(docRef, { name: tagName })
+        batch.set(docRef, { name: tagName, ...permissions })
       }
 
       await batch.commit()
@@ -223,9 +232,7 @@ export interface ClearResult {
  */
 export async function clearAllUserData(userId: string, scope?: ImportScope): Promise<ClearResult> {
   try {
-    const tasksCollection = getScopedCollection('tasks', userId, scope)
-    const listsCollection = getScopedCollection('lists', userId, scope)
-    const tagsCollection = getScopedCollection('tags', userId, scope)
+    const { tasksCollection, listsCollection, tagsCollection } = getScopedCollections(userId, scope)
 
     let tasksDeleted = 0
     let listsDeleted = 0
@@ -301,9 +308,7 @@ export interface ExportData {
  * ユーザーの全データをエクスポート
  */
 export async function exportUserData(userId: string, scope?: ImportScope): Promise<ExportData> {
-  const tasksCollection = getScopedCollection('tasks', userId, scope)
-  const listsCollection = getScopedCollection('lists', userId, scope)
-  const tagsCollection = getScopedCollection('tags', userId, scope)
+  const { tasksCollection, listsCollection, tagsCollection } = getScopedCollections(userId, scope)
 
   const [tasksDocs, listsDocs, tagsDocs] = await Promise.all([
     getDocs(tasksCollection),

@@ -53,6 +53,7 @@ const progress = ref<ImportProgress | null>(null)
 const importResult = ref<ImportResult | null>(null)
 const clearResult = ref<ClearResult | null>(null)
 const maintenanceError = ref<string | null>(null)
+const spaceConfirmationError = 'スペースを確認できませんでした。もう一度お試しください。'
 const migrationMessage = ref('')
 const calendarIdInput = ref('')
 const calendarAutomationSaved = ref(false)
@@ -74,7 +75,7 @@ const requestedSettingsTab = typeof route.query.tab === 'string' ? route.query.t
 const activeSettingsTab = ref<SettingsTab>(
   settingsTabs.some((tab) => tab.id === requestedSettingsTab)
     ? requestedSettingsTab as SettingsTab
-    : 'account'
+    : route.name === 'import' ? 'data' : 'account'
 )
 
 const currentSpaceName = computed(() => {
@@ -264,8 +265,23 @@ async function reloadAfterRestore(): Promise<void> {
   await reloadScopedData()
 }
 
+async function getConfirmedScope(userId: string) {
+  try {
+    await spaceStore.initSpace()
+  } catch {
+    throw new Error(spaceConfirmationError)
+  }
+  const { currentSpaceId: spaceId, useLegacyPath, initialized } = spaceStore
+  if (!initialized || authStore.user?.uid !== userId || (!useLegacyPath && !spaceId)) {
+    throw new Error(spaceConfirmationError)
+  }
+  return { spaceId, useLegacyPath }
+}
+
 async function handleImport(): Promise<void> {
-  if (!selectedFile.value || !authStore.user) return
+  const file = selectedFile.value
+  const userId = authStore.user?.uid
+  if (!file || !userId || importing.value) return
 
   importing.value = true
   maintenanceError.value = null
@@ -274,18 +290,16 @@ async function handleImport(): Promise<void> {
   progress.value = null
 
   try {
-    const content = await selectedFile.value.text()
+    const scope = await getConfirmedScope(userId)
+    const content = await file.text()
     const data = parseRTMExportFile(content)
     const result = await importRTMData(
-      authStore.user.uid,
+      userId,
       data,
       (nextProgress) => {
         progress.value = nextProgress
       },
-      {
-        spaceId: spaceStore.currentSpaceId,
-        useLegacyPath: spaceStore.useLegacyPath,
-      }
+      scope
     )
 
     importResult.value = result
@@ -303,16 +317,15 @@ async function handleImport(): Promise<void> {
 }
 
 async function handleExport(): Promise<void> {
-  if (!authStore.user) return
+  const userId = authStore.user?.uid
+  if (!userId || exporting.value) return
 
   exporting.value = true
   maintenanceError.value = null
 
   try {
-    const data = await exportUserData(authStore.user.uid, {
-      spaceId: spaceStore.currentSpaceId,
-      useLegacyPath: spaceStore.useLegacyPath,
-    })
+    const scope = await getConfirmedScope(userId)
+    const data = await exportUserData(userId, scope)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -328,19 +341,19 @@ async function handleExport(): Promise<void> {
 }
 
 async function handleClear(): Promise<void> {
-  if (!authStore.user) return
-  if (!confirm('現在のスペース内のデータをすべて削除しますか？この操作は取り消せません。')) return
+  const userId = authStore.user?.uid
+  if (!userId || clearing.value) return
 
   clearing.value = true
   maintenanceError.value = null
-  clearResult.value = null
-  importResult.value = null
 
   try {
-    const result = await clearAllUserData(authStore.user.uid, {
-      spaceId: spaceStore.currentSpaceId,
-      useLegacyPath: spaceStore.useLegacyPath,
-    })
+    const scope = await getConfirmedScope(userId)
+    if (!confirm('現在のスペース内のデータをすべて削除しますか？この操作は取り消せません。')) return
+
+    clearResult.value = null
+    importResult.value = null
+    const result = await clearAllUserData(userId, scope)
     clearResult.value = result
     if (!result.success) {
       maintenanceError.value = result.error ?? '削除に失敗しました'

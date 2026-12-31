@@ -229,7 +229,7 @@ describe('SettingsView', () => {
       const wrapper = await clickAction(label)
       try {
         expect(importService[service]).not.toHaveBeenCalled()
-        space.$patch({ ...scope, initialized: true })
+        space.$patch({ currentSpaceId: scope.spaceId, useLegacyPath: scope.useLegacyPath, initialized: true })
         pending.resolve()
         await flushPromises()
         expect(importService[service]).toHaveBeenCalledTimes(1)
