@@ -66,21 +66,24 @@ function resetSelection() {
   error.value = ''
 }
 
-watch(() => props.active, async active => {
-  if (!active || restoring.value) return
-  const current = ++request
-  resetSelection()
-  backupId.value = ''
-  backups.value = []
-  message.value = '読み込み中…'
+async function loadBackups(current: number, refresh = false) {
   try {
     const result = await listSpaceBackups(props.spaceId)
     if (current !== request) return
     backups.value = result.backups
-    message.value = backups.value.length ? '' : 'まだバックアップがありません'
+    if (!refresh) message.value = backups.value.length ? '' : 'まだバックアップがありません'
   } catch (reason) {
-    if (current === request) showError(reason)
+    if (current === request && !refresh) showError(reason)
   }
+}
+
+watch(() => props.active, active => {
+  if (!active || restoring.value) return
+  resetSelection()
+  backupId.value = ''
+  backups.value = []
+  message.value = '読み込み中…'
+  return loadBackups(++request)
 }, { immediate: true })
 
 async function loadPreview() {
@@ -125,6 +128,7 @@ async function restore() {
       }
     }
   } finally {
+    if (current === request) await loadBackups(current, true)
     restoring.value = false
   }
 }

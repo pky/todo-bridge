@@ -91,6 +91,40 @@ async function restoreAndReadStatus() {
   }
 }
 
+it.each([false, true])('復元後に直前のバックアップを選べる（途中で中断 %s）', async aborted => {
+  const backup = { id: '2026-06-15', beforeRestore: false }
+  const recovery = { id: '2026-06-16T123456Z', beforeRestore: true }
+  const restored = { tasks: 1, lists: 0, tags: 0 }
+  const failure = '復元が途中で止まりました。'
+  calls.listSpaceBackups
+    .mockResolvedValueOnce({ data: { backups: [backup] } })
+    .mockResolvedValueOnce({ data: { backups: [recovery, backup] } })
+  calls.previewSpaceRestore.mockResolvedValueOnce({ data: { missing: restored, changed: restored } })
+  if (aborted) {
+    calls.restoreSpaceBackup.mockRejectedValueOnce(Object.assign(new Error(failure), { code: 'functions/aborted' }))
+  } else {
+    calls.restoreSpaceBackup.mockResolvedValueOnce({ data: { restored, skipped: 0 } })
+  }
+  vi.stubGlobal('confirm', () => true)
+  const wrapper = mount(SpaceRestoreSection, { props: { spaceId: 'blue', reloadScopedData: vi.fn() } })
+  try {
+    await flushPromises()
+    const select = wrapper.get('select')
+    await select.setValue(backup.id)
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain(aborted ? failure : '1件、リスト 0件、タグ 0件を戻しました')
+    expect(select.get(`option[value="${recovery.id}"]`).text()).toContain('復元の直前')
+    await select.setValue(recovery.id)
+    expect(calls.previewSpaceRestore).toHaveBeenLastCalledWith({ spaceId: 'blue', backupId: recovery.id })
+  } finally {
+    calls.listSpaceBackups.mockReset()
+    wrapper.unmount()
+    vi.unstubAllGlobals()
+  }
+})
+
 it.each([
   { skipped: 0, notice: '' },
   { skipped: 1, notice: '復元中に変更された 1件は、そのまま残しました。' },

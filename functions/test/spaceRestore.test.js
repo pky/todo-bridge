@@ -47,6 +47,7 @@ function setup(t, collections = {}, current = {}) {
   })]])
   const initialUpdate = new Timestamp(Timestamp.now().seconds - 1, 0)
   const updateTimes = new Map()
+  const snapshotsByTime = new Map()
   const state = { documents, files, storageUsed: false, wrote: false }
 
   function saveDocument(path, data) {
@@ -79,11 +80,13 @@ function setup(t, collections = {}, current = {}) {
     return ref
   }
 
-  function snapshot(ref) {
-    const data = clone(documents.get(ref.path))
+  function snapshot(ref, source = documents) {
+    const data = clone(source.get(ref.path))
+    const readTime = Timestamp.now()
+    if (ref.path === root) snapshotsByTime.set(readTime.valueOf(), new Map(documents))
     return {
       ref, id: ref.id, exists: data !== undefined,
-      readTime: Timestamp.now(),
+      readTime,
       updateTime: data && (updateTimes.get(ref.path) ?? initialUpdate),
       data: () => clone(data), get: field => clone(data?.[field]),
     }
@@ -119,14 +122,21 @@ function setup(t, collections = {}, current = {}) {
   }
 
   async function getAll(...refs) {
-    return refs.map(snapshot)
+    return refs.map(ref => snapshot(ref))
   }
 
   t.mock.method(db, 'doc', document)
   t.mock.method(db, 'collection', collection)
   t.mock.method(db, 'getAll', getAll)
   t.mock.method(db, 'batch', () => { throw new Error('復元にはトランザクションが必要') })
-  t.mock.method(db, 'runTransaction', async callback => {
+  t.mock.method(db, 'runTransaction', async (callback, options) => {
+    if (options?.readOnly && options.readTime) {
+      const source = snapshotsByTime.get(options.readTime.valueOf())
+      assert.ok(source, '指定時点のスナップショットが必要')
+      return callback({
+        getAll: async (...refs) => refs.map(ref => snapshot(ref, source)),
+      })
+    }
     state.beforeTransaction?.()
     const pending = []
     const tx = {

@@ -179,6 +179,10 @@ async function processBackup(
         continue
       }
 
+      const beforeRestore = await db.runTransaction(
+        tx => tx.getAll(...refs),
+        { readOnly: true, readTime: restore.readTime }
+      )
       // 再試行で二重に数えないよう、確定したトランザクションの件数だけを加算する
       const result = await db.runTransaction(async tx => {
         requireOwner(await tx.get(member))
@@ -188,7 +192,9 @@ async function processBackup(
         snapshots.forEach((snapshot, index) => {
           const target = prepareRestore(name, group[index].data, snapshot.data(), member.id, personal)
           if (!target || (target.kind === 'changed' && !restore.includeChanged)) return
-          if (snapshot.updateTime && snapshot.updateTime.valueOf() > restore.readTime.valueOf()) {
+          const deletedAfterBackup = !snapshot.exists && beforeRestore[index].exists
+          if (deletedAfterBackup ||
+            (snapshot.updateTime && snapshot.updateTime.valueOf() > restore.readTime.valueOf())) {
             skipped++
             return
           }
