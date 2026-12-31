@@ -35,6 +35,23 @@ export async function seedDocument(path: string, document: Record<string, unknow
   })
 }
 
+export const firestoreOrigin = new URL(firestore).origin
+
+type EmulatorDocument = { name: string; fields: Record<string, FirestoreValue> }
+
+export async function readCollection(path: string): Promise<EmulatorDocument[]> {
+  const result = await request(`${firestore}/${path}`, { headers: { Authorization: 'Bearer owner' } })
+  if (result.nextPageToken) throw new Error('検証用コレクションが1ページを超えました')
+  return (result.documents as EmulatorDocument[] | undefined) ?? []
+}
+
+export async function commitDocuments(documents: EmulatorDocument[]): Promise<void> {
+  await request(`${firestore}:commit`, {
+    method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writes: documents.map(update => ({ update })) }),
+  })
+}
+
 export async function readResolved(uid: string): Promise<Record<string, unknown>> {
   const result = await request(`${firestore}/users/${uid}/newsState/mobileActionItems`, {
     headers: { Authorization: 'Bearer owner' },
