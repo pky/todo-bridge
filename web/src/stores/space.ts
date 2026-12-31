@@ -115,7 +115,23 @@ export const useSpaceStore = defineStore('space', () => {
     membershipRetryTimer = window.setTimeout(retryMemberships, MEMBERSHIP_RETRY_INTERVAL_MS)
   }
 
-  async function refreshMemberships(userId: string, generation: number, force: boolean, serverOnly = false) {
+  // 所属が分からない間は旧パスへ書かず、個人スペースのパスを使って取り直しを待つ。
+  function holdPersonalPathUntilMembershipsKnown(userId: string, generation: number, force: boolean) {
+    memberships.value = []
+    currentSpaceId.value = buildPersonalSpaceId(userId)
+    useLegacyPath.value = false
+    initialized.value = false
+    initializedUserId.value = userId
+    scheduleMembershipRetry(userId, generation, force)
+  }
+
+  async function refreshMemberships(
+    userId: string,
+    generation: number,
+    force: boolean,
+    serverOnly = false,
+    requirePersonal = false,
+  ) {
     const membershipCollection = collection(db, 'users', userId, 'memberships')
     const snapshot = serverOnly
       ? await getDocsFromServer(membershipCollection)
@@ -125,12 +141,7 @@ export const useSpaceStore = defineStore('space', () => {
     if (snapshot.empty && snapshot.metadata?.fromCache) {
       // 並行する呼び出しで確定した所属を、空のキャッシュで上書きしない。
       if (initialized.value) return
-      memberships.value = []
-      currentSpaceId.value = buildPersonalSpaceId(userId)
-      useLegacyPath.value = false
-      initialized.value = false
-      initializedUserId.value = userId
-      scheduleMembershipRetry(userId, generation, force)
+      holdPersonalPathUntilMembershipsKnown(userId, generation, force)
       return
     }
 
@@ -140,11 +151,18 @@ export const useSpaceStore = defineStore('space', () => {
     try {
       await maybeMigratePersonalSpace(userId, generation, force)
     } catch (error) {
+      // ノートの利用に必要な個人メンバー登録がない場合は、呼び出し元に返して再試行させる。
+      if (requirePersonal && !hasPersonalMembership(userId)) throw error
       console.warn('[spaceStore] Failed to migrate personal space:', error)
     }
   }
 
-  async function initSpace(force = false) {
+  function hasPersonalMembership(userId: string) {
+    return memberships.value.some(member =>
+      member.spaceId === buildPersonalSpaceId(userId) && member.status === 'active')
+  }
+
+  async function initSpace(force = false, { requirePersonal = false } = {}) {
     const authStore = useAuthStore()
     if (!authStore.user || authStore.accessMode === 'newsViewer') {
       clear()
@@ -155,12 +173,12 @@ export const useSpaceStore = defineStore('space', () => {
       clear()
     }
 
-    if ((initialized.value || retryMemberships) && !force) {
+    const userId = authStore.user.uid
+    if ((initialized.value || retryMemberships) && !force && (!requirePersonal || hasPersonalMembership(userId))) {
       return
     }
 
     cancelMembershipRetry()
-    const userId = authStore.user.uid
     const generation = initializationGeneration
 
     if (!force) {
@@ -169,12 +187,22 @@ export const useSpaceStore = defineStore('space', () => {
       if (!isCurrentUser(userId, generation)) return
       if (cachedSnapshot && !cachedSnapshot.empty) {
         applyMembershipSnapshot(cachedSnapshot, userId)
-        void refreshMemberships(userId, generation, force)
-        return
+        if (!requirePersonal || hasPersonalMembership(userId)) {
+          void refreshMemberships(userId, generation, force)
+          return
+        }
       }
     }
 
-    await refreshMemberships(userId, generation, force)
+    try {
+      // キャッシュが空でも、サーバーにメンバー登録がないとは限らない。ノートはサーバーから取り直す。
+      await refreshMemberships(userId, generation, force, requirePersonal, requirePersonal)
+    } catch (error) {
+      if (requirePersonal && !initialized.value && isCurrentUser(userId, generation)) {
+        holdPersonalPathUntilMembershipsKnown(userId, generation, force)
+      }
+      throw error
+    }
   }
 
   function selectSpace(spaceId: string) {
@@ -206,8 +234,9 @@ export const useSpaceStore = defineStore('space', () => {
       return
     }
 
-    await migrateCurrentUserToPersonalSpaceApi()
+    const result = await migrateCurrentUserToPersonalSpaceApi()
     if (!isCurrentUser(userId, generation)) return
+    if (!result.success) throw new Error('個人スペースへの移行に失敗しました')
 
     personalSpaceMigrationChecked.value = true
     localStorage.setItem(migrationKey, 'true')

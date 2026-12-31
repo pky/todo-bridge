@@ -15,10 +15,12 @@ import {
   getDoc,
   getDocs,
   query,
+  serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore'
 
 const projectId = 'demo-rertm'
@@ -611,6 +613,178 @@ describeWithEmulator('firestore rules', () => {
     await assertFails(updateDoc(doc(aliceDb, path), { updatedAt: Timestamp.fromMillis(2) }))
     await assertFails(deleteDoc(doc(aliceDb, path)))
     await assertFails(setDoc(doc(aliceDb, 'topics/mobile/meta/other'), { items: {} }))
+  })
+
+  describe('ノート', () => {
+    const author = 'note-author'
+    const member = 'note-member'
+    const outsider = 'note-outsider'
+    const createdAt = Timestamp.fromMillis(1)
+    const contentJson = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] })
+
+    function note(uid: string, revision: number, created = serverTimestamp()) {
+      return {
+        title: '検証用ノート', excerpt: '', revision, lastWriteId: `write-${revision}`,
+        conflictOf: null, createdBy: uid, createdAt: created,
+        updatedAt: serverTimestamp(), trashedAt: null,
+        visibleToMemberIds: [uid], editableByMemberIds: [uid],
+      }
+    }
+
+    function contents(revision: number) {
+      return { contentJson, schemaVersion: 1, revision }
+    }
+
+    for (const [label, spaceId] of [['個人', `personal_${author}`], ['共有', 'notes-family']]) {
+      const space = `spaces/${spaceId}`
+      const notes = `${space}/notes`
+      const bodies = `${space}/noteContents`
+      const ownerDb = () => testEnv.authenticatedContext(author).firestore()
+
+      async function seedNote(id: string, trashedAt: Timestamp | null = null) {
+        await seedDoc(`${notes}/${id}`, { ...note(author, 1), createdAt, updatedAt: createdAt, trashedAt })
+        await seedDoc(`${bodies}/${id}`, contents(1))
+      }
+
+      function save(
+        db: ReturnType<typeof ownerDb>,
+        id: string,
+        metadata: Record<string, unknown>,
+        body: Record<string, unknown>,
+      ) {
+        const batch = writeBatch(db)
+        batch.set(doc(db, notes, id), metadata)
+        batch.set(doc(db, bodies, id), body)
+        return batch.commit()
+      }
+
+      describe(`${label}スペース`, () => {
+        beforeAll(async () => {
+          if (label === '個人') await seedDoc(space, { type: 'personal', ownerUid: author })
+          else await seedSpace(spaceId, author)
+          await seedSpaceMember(spaceId, author, 'author@example.test', 'owner')
+          if (label === '共有') await seedSpaceMember(spaceId, member, 'member@example.test')
+          await seedNote('original')
+        })
+
+        for (const [role, uid] of [
+          ['本人', author], ['未ログイン', ''], ['非メンバー', outsider], ['他のメンバー', member],
+        ]) {
+          if (label === '個人' && uid === member) continue
+          const check = uid === author ? assertSucceeds : assertFails
+          const db = () => (uid ? testEnv.authenticatedContext(uid) : testEnv.unauthenticatedContext()).firestore()
+          const actor = uid || 'anonymous'
+
+          describe(role, () => {
+            for (const path of [notes, bodies]) {
+              const name = path === notes ? 'notes' : 'noteContents'
+              it(`${name}の個別取得`, async () => {
+                await check(getDoc(doc(db(), path, 'original')))
+              })
+
+              it(`${name}の無条件の一覧取得を拒否する`, async () => {
+                await assertFails(getDocs(collection(db(), path)))
+              })
+
+              it(`${name}の完全削除を拒否する`, async () => {
+                await assertFails(deleteDoc(doc(db(), path, 'original')))
+              })
+            }
+
+            it('本人の可視ACLで絞ったnotesの一覧取得', async () => {
+              await check(getDocs(query(collection(db(), notes), where('visibleToMemberIds', 'array-contains', author))))
+            })
+
+            it('notesとnoteContentsの同時作成', async () => {
+              await check(save(db(), `new-${actor}`, note(author, 1), contents(1)))
+            })
+
+            it('notesとnoteContentsの同時更新', async () => {
+              const id = `edit-${actor}`
+              await seedNote(id)
+              await check(save(db(), id, { ...note(author, 2, createdAt), title: '変更後' }, contents(2)))
+            })
+
+            for (const [action, id, before, after] of [
+              ['ごみ箱に入れる', 'trash', null, serverTimestamp()],
+              ['ごみ箱から戻す', 'restore', createdAt, null],
+            ] as const) {
+              it(action, async () => {
+                const target = `${id}-${actor}`
+                await seedNote(target, before)
+                await check(save(db(), target, { ...note(author, 2, createdAt), trashedAt: after }, contents(2)))
+              })
+            }
+          })
+        }
+
+        it('非メンバーは自分を作成者にしても作成できない', async () => {
+          const db = testEnv.authenticatedContext(outsider).firestore()
+          await assertFails(save(db, 'outside', note(outsider, 1), contents(1)))
+        })
+
+        if (label === '共有') {
+          it('他のメンバーも自分のノートだけは作成できる', async () => {
+            const db = testEnv.authenticatedContext(member).firestore()
+            await assertSucceeds(save(db, 'own', note(member, 1), contents(1)))
+          })
+        }
+
+        for (const [name, path, data] of [
+          ['notes', notes, note(author, 1)], ['noteContents', bodies, contents(1)],
+        ] as const) {
+          it(`${name}だけの作成を拒否する`, async () => {
+            await assertFails(setDoc(doc(ownerDb(), path, 'single-create'), data))
+          })
+          it(`${name}だけの更新を拒否する`, async () => {
+            const update = name === 'notes' ? note(author, 2, createdAt) : contents(2)
+            await assertFails(setDoc(doc(ownerDb(), path, 'original'), update))
+          })
+        }
+
+        it('本文だけを同じrevisionで上書きできない', async () => {
+          const changed = JSON.stringify({ type: 'doc', content: [{
+            type: 'paragraph', content: [{ type: 'text', text: '変更後の本文' }],
+          }] })
+          await assertFails(updateDoc(doc(ownerDb(), bodies, 'original'), { contentJson: changed }))
+        })
+
+        it.each([
+          ['作成時に1以外', 'invalid-create', 2, 2], ['作成時に不一致', 'invalid-create', 1, 2],
+          ['更新時に据え置き', 'original', 1, 1], ['更新時に2増加', 'original', 3, 3],
+          ['更新時に本文だけ据え置き', 'original', 2, 1], ['更新時に一覧だけ据え置き', 'original', 1, 2],
+        ] as const)('revisionが%sなら拒否する', async (_, id, revision, bodyRevision) => {
+          const metadata = note(author, revision, id === 'original' ? createdAt : serverTimestamp())
+          await assertFails(save(ownerDb(), id, metadata, contents(bodyRevision)))
+        })
+
+        it.each([
+          ['createdBy', { createdBy: member }], ['createdAt', { createdAt: Timestamp.fromMillis(2) }],
+          ['conflictOf', { conflictOf: 'another' }],
+          ['visibleToMemberIds', { visibleToMemberIds: [author, member] }],
+          ['editableByMemberIds', { editableByMemberIds: [author, member] }],
+        ] as const)('更新時の%sの変更を拒否する', async (_, change) => {
+          await assertFails(save(ownerDb(), 'original', { ...note(author, 2, createdAt), ...change }, contents(2)))
+        })
+
+        for (const field of ['visibleToMemberIds', 'editableByMemberIds']) {
+          it(`作成時に${field}へ他人を追加すると拒否する`, async () => {
+            await assertFails(save(ownerDb(), 'invalid-acl', { ...note(author, 1), [field]: [author, member] }, contents(1)))
+          })
+        }
+
+        for (const [action, id, revision] of [['作成', 'invalid', 1], ['更新', 'original', 2]] as const) {
+          it.each([
+            ['題名が501文字', { title: 'あ'.repeat(501) }, {}],
+            ['notesに余分なフィールド', { extra: true }, {}],
+            ['noteContentsに余分なフィールド', {}, { extra: true }],
+          ] as const)(`${action}時に%sなら拒否する`, async (_, change, bodyChange) => {
+            const metadata = note(author, revision, revision === 1 ? serverTimestamp() : createdAt)
+            await assertFails(save(ownerDb(), id, { ...metadata, ...change }, { ...contents(revision), ...bodyChange }))
+          })
+        }
+      })
+    }
   })
 })
 

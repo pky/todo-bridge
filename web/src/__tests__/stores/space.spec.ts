@@ -121,6 +121,23 @@ describe('Space Store', () => {
     expect(store.currentSpaceId).toBe('personal_test-user-id')
   })
 
+  it('個人メンバー登録があっても移行を試み、失敗してもノートの初期化を完了する', async () => {
+    const { getDocsFromCache, getDocsFromServer } = await import('firebase/firestore')
+    vi.mocked(getDocsFromCache).mockResolvedValueOnce({ empty: true, docs: [] } as never)
+    vi.mocked(getDocsFromServer).mockResolvedValueOnce({
+      empty: false,
+      docs: [{
+        id: buildPersonalSpaceId('test-user-id'),
+        data: () => ({ status: 'active', role: 'owner' }),
+      }],
+    } as never)
+    migrateCurrentUserToPersonalSpaceApiMock.mockRejectedValueOnce(new Error('移行失敗'))
+
+    const store = useSpaceStore()
+    await expect(store.initSpace(false, { requirePersonal: true })).resolves.toBeUndefined()
+    expect(migrateCurrentUserToPersonalSpaceApiMock).toHaveBeenCalledTimes(1)
+  })
+
   it('別ユーザーへ切り替わったら再初期化する', async () => {
     const { getDocsFromCache, getDocsFromServer } = await import('firebase/firestore')
     vi.mocked(getDocsFromCache)

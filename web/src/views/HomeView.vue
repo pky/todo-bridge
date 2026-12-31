@@ -294,6 +294,12 @@ function expandTaskDetail() {
             書類
           </router-link>
           <router-link
+            to="/notes"
+            class="hidden md:inline text-fg-muted hover:text-accent text-sm"
+          >
+            ノート
+          </router-link>
+          <router-link
             to="/news"
             class="hidden md:inline text-fg-muted hover:text-accent text-sm"
           >
@@ -430,6 +436,13 @@ function expandTaskDetail() {
               @click="closeSidebar"
             >
               書類
+            </router-link>
+            <router-link
+              to="/notes"
+              class="flex-1 text-center text-xs text-fg-muted hover:text-accent py-2 px-1 rounded hover:bg-surface-hover"
+              @click="closeSidebar"
+            >
+              ノート
             </router-link>
             <router-link
               to="/news"

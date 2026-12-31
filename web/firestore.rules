@@ -238,6 +238,70 @@ service cloud.firestore {
       allow delete: if canWriteResource(spaceId, resource.data);
     }
 
+    function notePath(spaceId, noteId) {
+      return /databases/$(database)/documents/spaces/$(spaceId)/notes/$(noteId);
+    }
+
+    function canReadNote(spaceId, data) {
+      return isActiveSpaceMember(spaceId) && request.auth.uid in data.visibleToMemberIds;
+    }
+
+    function validNote(spaceId, noteId) {
+      let data = request.resource.data;
+      return isActiveSpaceMember(spaceId)
+        && data.keys().hasOnly(['title', 'excerpt', 'revision', 'lastWriteId', 'conflictOf',
+          'createdBy', 'createdAt', 'updatedAt', 'trashedAt', 'visibleToMemberIds', 'editableByMemberIds'])
+        && data.title is string && data.title.size() <= 500
+        && data.excerpt is string && data.excerpt.size() <= 200
+        && data.revision is int
+        && data.lastWriteId is string && data.lastWriteId.size() <= 128
+        && isValidOptionalString(data.conflictOf, 128)
+        && data.createdBy == request.auth.uid
+        && data.visibleToMemberIds == [request.auth.uid]
+        && data.editableByMemberIds == [request.auth.uid]
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/spaces/$(spaceId)/noteContents/$(noteId)).data.revision == data.revision;
+    }
+
+    function validNoteContent(spaceId, noteId) {
+      let data = request.resource.data;
+      let note = getAfter(notePath(spaceId, noteId)).data;
+      return isActiveSpaceMember(spaceId)
+        && request.auth.uid in note.editableByMemberIds
+        && data.keys().hasOnly(['contentJson', 'schemaVersion', 'revision'])
+        && data.contentJson is string
+        && data.schemaVersion is int && data.schemaVersion == 1
+        && data.revision is int && data.revision == note.revision
+        && note.updatedAt == request.time;
+    }
+
+    match /spaces/{spaceId}/notes/{noteId} {
+      allow read: if canReadNote(spaceId, resource.data);
+      allow create: if validNote(spaceId, noteId)
+        && request.resource.data.revision == 1
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.trashedAt == null;
+      allow update: if validNote(spaceId, noteId)
+        && request.auth.uid in resource.data.editableByMemberIds
+        && request.resource.data.revision == resource.data.revision + 1
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(
+          ['title', 'excerpt', 'revision', 'lastWriteId', 'updatedAt', 'trashedAt'])
+        && (request.resource.data.trashedAt == null
+          || request.resource.data.trashedAt == request.time
+          || request.resource.data.trashedAt == resource.data.trashedAt);
+    }
+
+    match /spaces/{spaceId}/noteContents/{noteId} {
+      allow get: if canReadNote(spaceId, get(notePath(spaceId, noteId)).data);
+      allow create: if validNoteContent(spaceId, noteId)
+        && request.resource.data.revision == 1
+        && !exists(notePath(spaceId, noteId));
+      allow update: if validNoteContent(spaceId, noteId)
+        && request.resource.data.revision == resource.data.revision + 1
+        && get(notePath(spaceId, noteId)).data.revision == resource.data.revision;
+    }
+
     match /spaces/{spaceId}/documents/{documentId} {
       allow read: if isActiveSpaceMember(spaceId);
       allow create: if false;
