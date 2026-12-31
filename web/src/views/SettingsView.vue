@@ -53,6 +53,7 @@ const progress = ref<ImportProgress | null>(null)
 const importResult = ref<ImportResult | null>(null)
 const clearResult = ref<ClearResult | null>(null)
 const maintenanceError = ref<string | null>(null)
+const spaceConfirmationError = 'スペースを確認できませんでした。もう一度お試しください。'
 const migrationMessage = ref('')
 const calendarIdInput = ref('')
 const calendarAutomationSaved = ref(false)
@@ -74,7 +75,7 @@ const requestedSettingsTab = typeof route.query.tab === 'string' ? route.query.t
 const activeSettingsTab = ref<SettingsTab>(
   settingsTabs.some((tab) => tab.id === requestedSettingsTab)
     ? requestedSettingsTab as SettingsTab
-    : 'account'
+    : route.name === 'import' ? 'data' : 'account'
 )
 
 const currentSpaceName = computed(() => {
@@ -264,8 +265,26 @@ async function reloadAfterRestore(): Promise<void> {
   await reloadScopedData()
 }
 
+async function getConfirmedScope(userId: string) {
+  try {
+    await spaceStore.initSpace()
+  } catch {
+    throw new Error(spaceConfirmationError)
+  }
+  const { currentSpaceId: spaceId, useLegacyPath, initialized } = spaceStore
+  if (useLegacyPath) {
+    throw new Error('スペースの準備が終わっていません。ページを読み直してから、もう一度お試しください。')
+  }
+  if (!initialized || authStore.user?.uid !== userId || !spaceId) {
+    throw new Error(spaceConfirmationError)
+  }
+  return { spaceId, useLegacyPath }
+}
+
 async function handleImport(): Promise<void> {
-  if (!selectedFile.value || !authStore.user) return
+  const file = selectedFile.value
+  const userId = authStore.user?.uid
+  if (!file || !userId || importing.value) return
 
   importing.value = true
   maintenanceError.value = null
@@ -274,18 +293,16 @@ async function handleImport(): Promise<void> {
   progress.value = null
 
   try {
-    const content = await selectedFile.value.text()
+    const scope = await getConfirmedScope(userId)
+    const content = await file.text()
     const data = parseRTMExportFile(content)
     const result = await importRTMData(
-      authStore.user.uid,
+      userId,
       data,
       (nextProgress) => {
         progress.value = nextProgress
       },
-      {
-        spaceId: spaceStore.currentSpaceId,
-        useLegacyPath: spaceStore.useLegacyPath,
-      }
+      scope
     )
 
     importResult.value = result
@@ -294,6 +311,8 @@ async function handleImport(): Promise<void> {
       return
     }
 
+    selectedFile.value = null
+    if (fileInput.value) fileInput.value.value = ''
     await reloadScopedData()
   } catch (error) {
     maintenanceError.value = error instanceof Error ? error.message : 'ファイルの読み込みに失敗しました'
@@ -303,16 +322,15 @@ async function handleImport(): Promise<void> {
 }
 
 async function handleExport(): Promise<void> {
-  if (!authStore.user) return
+  const userId = authStore.user?.uid
+  if (!userId || exporting.value) return
 
   exporting.value = true
   maintenanceError.value = null
 
   try {
-    const data = await exportUserData(authStore.user.uid, {
-      spaceId: spaceStore.currentSpaceId,
-      useLegacyPath: spaceStore.useLegacyPath,
-    })
+    const scope = await getConfirmedScope(userId)
+    const data = await exportUserData(userId, scope)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -328,19 +346,19 @@ async function handleExport(): Promise<void> {
 }
 
 async function handleClear(): Promise<void> {
-  if (!authStore.user) return
-  if (!confirm('現在のスペース内のデータをすべて削除しますか？この操作は取り消せません。')) return
+  const userId = authStore.user?.uid
+  if (!userId || clearing.value) return
 
   clearing.value = true
   maintenanceError.value = null
-  clearResult.value = null
-  importResult.value = null
 
   try {
-    const result = await clearAllUserData(authStore.user.uid, {
-      spaceId: spaceStore.currentSpaceId,
-      useLegacyPath: spaceStore.useLegacyPath,
-    })
+    const scope = await getConfirmedScope(userId)
+    if (!confirm(`「${currentSpaceName.value}」のデータをすべて削除しますか？この操作は取り消せません。`)) return
+
+    clearResult.value = null
+    importResult.value = null
+    const result = await clearAllUserData(userId, scope)
     clearResult.value = result
     if (!result.success) {
       maintenanceError.value = result.error ?? '削除に失敗しました'
@@ -356,7 +374,8 @@ async function handleClear(): Promise<void> {
 }
 
 async function handleRunDataMigration(): Promise<void> {
-  if (!authStore.user || migrating.value) return
+  const userId = authStore.user?.uid
+  if (!userId || migrating.value) return
   if (!confirm('現在のスペースの全タスクに deleted: false と parentId: null を補完します。続行しますか？')) return
 
   migrating.value = true
@@ -364,8 +383,8 @@ async function handleRunDataMigration(): Promise<void> {
   migrationMessage.value = '更新を開始しています...'
 
   try {
-    await spaceStore.initSpace()
-    const tasksRef = spaceStore.getCollectionRef('tasks')
+    const scope = await getConfirmedScope(userId)
+    const tasksRef = collection(db, 'spaces', scope.spaceId, 'tasks')
     const snapshot = await getDocs(tasksRef)
 
     migrationMessage.value = `総タスク数: ${snapshot.size}`
@@ -411,11 +430,7 @@ async function handleRunDataMigration(): Promise<void> {
       await batch.commit()
     }
 
-    const migrateResponse = await migrateTaskCounts({
-      userId: authStore.user.uid,
-      spaceId: spaceStore.currentSpaceId,
-      useLegacyPath: spaceStore.useLegacyPath,
-    })
+    const migrateResponse = await migrateTaskCounts({ userId, ...scope })
 
     migrationMessage.value = `完了: 補完 ${updatedCount}件 / 既存 ${skippedCount}件 / タスク数更新 ${migrateResponse.data.listsUpdated}件`
     await reloadScopedData()
@@ -953,6 +968,11 @@ async function handleRunDataMigration(): Promise<void> {
             >
               {{ selectedFile ? selectedFile.name : 'RTMエクスポートJSONを選択' }}
             </button>
+            <ul class="list-disc list-inside space-y-1 text-sm text-fg-subtle">
+              <li>大量のデータのインポートには時間がかかります</li>
+              <li>リピートタスクは現在サポートしていません</li>
+              <li>インポート中はブラウザを閉じないでください</li>
+            </ul>
 
             <div v-if="importing && progress" class="space-y-2">
               <div class="flex items-center justify-between text-xs text-fg-subtle">

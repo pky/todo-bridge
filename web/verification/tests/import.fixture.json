@@ -1,0 +1,25 @@
+{
+  "lists": [
+    {
+      "id": "list-1",
+      "name": "星空観察",
+      "date_created": 1704067200000,
+      "date_modified": 1704067200000
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task-1",
+      "series_id": "series-1",
+      "list_id": "list-1",
+      "name": "双眼鏡を準備する",
+      "priority": "PN",
+      "tags": ["持ち物"],
+      "date_created": 1704067200000,
+      "date_added": 1704067200000,
+      "date_modified": 1704067200000
+    }
+  ],
+  "tags": [{ "id": "持ち物", "date_created": 1704067200000, "date_modified": 1704067200000 }],
+  "notes": []
+}
