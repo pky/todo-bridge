@@ -2,7 +2,7 @@
  * 毎日自動バックアップを実行するスケジュール関数
  *
  * - 毎日AM3:00（JST）に実行
- * - 全ユーザーのデータをCloud Storageにエクスポート
+ * - 全ユーザーの旧データと、全スペースのデータをCloud Storageにエクスポート
  * - 7日分のバックアップを保持
  */
 import * as functions from 'firebase-functions/v1'
@@ -19,6 +19,15 @@ interface BackupResult {
   tagsCount: number
   filePath: string
 }
+
+interface BackupDocument {
+  id: string
+  data: FirebaseFirestore.DocumentData
+  collections?: Record<string, BackupDocument[]>
+}
+
+// スペース直下の一覧には出ない、ドキュメントの下のコレクション
+const NESTED_COLLECTIONS: Record<string, string[]> = { documents: ['suggestions'] }
 
 /**
  * ユーザーのデータをエクスポート
@@ -52,6 +61,56 @@ async function exportUserData(userId: string): Promise<{
   return { lists, tasks, tags }
 }
 
+async function exportCollection(
+  collection: FirebaseFirestore.CollectionReference
+): Promise<BackupDocument[]> {
+  const snapshot = await collection.get()
+  const nestedNames = NESTED_COLLECTIONS[collection.id] ?? []
+  return Promise.all(snapshot.docs.map(async (doc) => {
+    const data = doc.data()
+    // 旧カレンダー連携の認証情報はバックアップに残さない
+    delete data.calendarRefreshToken
+    if (nestedNames.length === 0) return { id: doc.id, data }
+    const nested = await Promise.all(nestedNames.map(async (name) => (
+      [name, await exportCollection(doc.ref.collection(name))] as const
+    )))
+    return { id: doc.id, data, collections: Object.fromEntries(nested) }
+  }))
+}
+
+/**
+ * スペースの全コレクションをCloud Storageに保存
+ */
+async function backupSpace(
+  space: FirebaseFirestore.QueryDocumentSnapshot,
+  date: string
+): Promise<Record<string, number>> {
+  const collections: Record<string, BackupDocument[]> = {}
+  for (const collection of await space.ref.listCollections()) {
+    collections[collection.id] = await exportCollection(collection)
+  }
+
+  await saveJson(`backups/spaces/${space.id}/${date}.json`, {
+    exportedAt: new Date().toISOString(),
+    spaceId: space.id,
+    space: space.data(),
+    collections,
+  })
+
+  return Object.fromEntries(
+    Object.entries(collections).map(([name, documents]) => [name, documents.length])
+  )
+}
+
+async function saveJson(filePath: string, data: unknown): Promise<void> {
+  await storage.bucket().file(filePath).save(JSON.stringify(data, null, 2), {
+    contentType: 'application/json',
+    metadata: {
+      cacheControl: 'no-cache',
+    },
+  })
+}
+
 /**
  * Cloud Storageにバックアップを保存
  */
@@ -60,32 +119,21 @@ async function saveBackupToStorage(
   data: { lists: unknown[]; tasks: unknown[]; tags: unknown[] },
   date: string
 ): Promise<string> {
-  const bucket = storage.bucket()
   const filePath = `backups/${userId}/${date}.json`
-  const file = bucket.file(filePath)
-
-  const backupData = {
+  await saveJson(filePath, {
     exportedAt: new Date().toISOString(),
     userId,
     ...data,
-  }
-
-  await file.save(JSON.stringify(backupData, null, 2), {
-    contentType: 'application/json',
-    metadata: {
-      cacheControl: 'no-cache',
-    },
   })
-
   return filePath
 }
 
 /**
  * 7日より古いバックアップを削除
  */
-async function cleanupOldBackups(userId: string): Promise<number> {
+async function cleanupOldBackups(directory: string): Promise<number> {
   const bucket = storage.bucket()
-  const [files] = await bucket.getFiles({ prefix: `backups/${userId}/` })
+  const [files] = await bucket.getFiles({ prefix: `backups/${directory}/` })
 
   const cutoffDate = new Date()
   cutoffDate.setDate(cutoffDate.getDate() - 7)
@@ -107,11 +155,30 @@ async function cleanupOldBackups(userId: string): Promise<number> {
 }
 
 /**
- * 毎日AM3:00（JST）に全ユーザーのデータをバックアップ
+ * 毎日AM3:00（JST）に全ユーザーと全スペースのデータをバックアップ
+ * 1件でも失敗したら、残りを終えてからエラーにする
  */
 export async function runDailyBackup(): Promise<{ success: true; results: BackupResult[] }> {
   const today = new Date().toISOString().split('T')[0]
   console.log(`Starting daily backup for ${today}`)
+
+  let failedCount = 0
+
+  // 旧データ側の障害で今のデータが欠けないように、スペースを先に保存する
+  const spacesSnapshot = await db.collection('spaces').get()
+  let spacesCount = 0
+
+  for (const space of spacesSnapshot.docs) {
+    try {
+      const counts = await backupSpace(space, today)
+      await cleanupOldBackups(`spaces/${space.id}`)
+      spacesCount++
+      console.log(`Backup completed for space ${space.id}: ${JSON.stringify(counts)}`)
+    } catch (error) {
+      failedCount++
+      console.error(`Backup failed for space ${space.id}:`, error)
+    }
+  }
 
   // 全ユーザーを取得
   const usersSnapshot = await db.collection('users').get()
@@ -140,11 +207,13 @@ export async function runDailyBackup(): Promise<{ success: true; results: Backup
 
       console.log(`Backup completed for user ${userId}: ${data.tasks.length} tasks`)
     } catch (error) {
+      failedCount++
       console.error(`Backup failed for user ${userId}:`, error)
     }
   }
 
-  console.log(`Daily backup completed. ${results.length} users backed up.`)
+  console.log(`Daily backup completed. ${results.length} users and ${spacesCount} spaces backed up.`)
+  if (failedCount > 0) throw new Error(`Daily backup failed for ${failedCount} targets`)
   return { success: true, results }
 }
 

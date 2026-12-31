@@ -31,6 +31,7 @@ export const dailyMaintenance = functions
 
 export const dailyBackupJob = functions
   .region('asia-northeast1')
+  .runWith({ timeoutSeconds: 540, memory: '512MB' })
   .pubsub.schedule('0 3 * * *')
   .timeZone('Asia/Tokyo')
   .onRun(async () => {
