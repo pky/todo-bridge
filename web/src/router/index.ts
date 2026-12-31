@@ -35,6 +35,18 @@ const router = createRouter({
       meta: { requiresAuth: true },
     },
     {
+      path: '/notes',
+      name: 'notes',
+      component: () => import('@/views/NotesView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/notes/:noteId',
+      name: 'note',
+      component: () => import('@/views/NotesView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
       path: '/news',
       name: 'news',
       component: () => import('@/views/NewsHubView.vue'),
@@ -72,6 +84,12 @@ router.beforeEach(async (to, _from, next) => {
   } else if (to.meta.requiresGuest && isAuthenticated) {
     next({ name: authStore.accessMode === 'newsViewer' ? 'news-ai' : 'home' })
   } else {
+    if (isAuthenticated && authStore.accessMode !== 'newsViewer') {
+      // ホームにログインした場合も、前回の未保存の下書きを再送する。
+      void import('@/stores/notes')
+        .then(({ useNotesStore }) => useNotesStore())
+        .catch(() => console.warn('ノートの下書き復旧を開始できませんでした'))
+    }
     next()
   }
 })
