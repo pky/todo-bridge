@@ -17,6 +17,7 @@ const beforeRestore = prefix + '2026-06-15T123456Z.json'
 const owner = { auth: { uid: 'u1' } }
 const member = { status: 'active', role: 'owner' }
 const request = { spaceId, backupId }
+const includeChanged = { ...request, includeChanged: true }
 const empty = { tasks: 0, lists: 0, tags: 0 }
 
 function run(name, data = request, context = owner) {
@@ -36,15 +37,27 @@ function clone(value) {
 function setup(t, collections = {}, current = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-06-15T12:34:56Z') })
   const documents = new Map(Object.entries({
-    [root]: { name: '青' },
+    [root]: { name: '青', type: 'personal' },
     [root + '/members/u1']: member,
     ...current,
   }))
   const files = new Map([[daily, JSON.stringify({
-    spaceId, space: { name: '青' }, exportedAt: '2026-06-14T18:00:00Z',
+    spaceId, space: documents.get(root), exportedAt: '2026-06-14T18:00:00Z',
     collections: { lists: [], tags: [], tasks: [], ...collections },
   })]])
+  const initialUpdate = new Timestamp(Timestamp.now().seconds - 1, 0)
+  const updateTimes = new Map()
   const state = { documents, files, storageUsed: false, wrote: false }
+
+  function saveDocument(path, data) {
+    documents.set(path, clone(data))
+    updateTimes.set(path, Timestamp.now())
+  }
+
+  state.editAfterBackup = (path, data) => {
+    t.mock.timers.tick(1)
+    saveDocument(path, data)
+  }
 
   function collection(path) {
     const ref = {
@@ -57,7 +70,10 @@ function setup(t, collections = {}, current = {}) {
             docs.push(snapshot(document(key)))
           }
         }
-        return { docs, size: docs.length, empty: !docs.length, forEach: fn => docs.forEach(fn) }
+        return {
+          docs, readTime: Timestamp.now(), size: docs.length, empty: !docs.length,
+          forEach: fn => docs.forEach(fn),
+        }
       },
     }
     return ref
@@ -67,6 +83,8 @@ function setup(t, collections = {}, current = {}) {
     const data = clone(documents.get(ref.path))
     return {
       ref, id: ref.id, exists: data !== undefined,
+      readTime: Timestamp.now(),
+      updateTime: data && (updateTimes.get(ref.path) ?? initialUpdate),
       data: () => clone(data), get: field => clone(data?.[field]),
     }
   }
@@ -97,7 +115,7 @@ function setup(t, collections = {}, current = {}) {
     if (options.create && documents.has(ref.path)) throw new Error('既存のドキュメント')
     if (data === undefined) return documents.delete(ref.path)
     const previous = options.merge ? documents.get(ref.path) : {}
-    documents.set(ref.path, clone({ ...previous, ...data }))
+    saveDocument(ref.path, { ...previous, ...data })
   }
 
   async function getAll(...refs) {
@@ -148,6 +166,7 @@ function setup(t, collections = {}, current = {}) {
           throw new Error('保存失敗')
         }
         files.set(name, body.toString())
+        state.afterSave?.()
       },
       async delete() { files.delete(name) },
     }
@@ -168,7 +187,7 @@ function setup(t, collections = {}, current = {}) {
 async function rejectsWithoutWrites(state, action, code) {
   const documents = new Map(state.documents)
   const files = new Map(state.files)
-  await assert.rejects(action, code ? { code } : Error)
+  await assert.rejects(action, typeof code === 'string' ? { code } : code)
   assert.equal(state.wrote, false)
   assert.deepEqual(state.documents, documents)
   assert.deepEqual(state.files, files)
@@ -240,7 +259,7 @@ test('2 復元直前のファイルを指定してプレビューと復元を実
   const data = { spaceId, backupId }
   const counts = { ...empty, tags: 1 }
   assert.deepEqual(await run('previewSpaceRestore', data), { missing: counts, changed: empty })
-  assert.deepEqual(await run('restoreSpaceBackup', data), { restored: counts })
+  assert.deepEqual(await run('restoreSpaceBackup', data), { restored: counts, skipped: 0 })
   assert.deepEqual(documents.get(root + '/tags/g1'), tag.data)
 })
 
@@ -290,7 +309,6 @@ function fixture(t) {
   missing.set(root + '/tasks/deleted', task)
   const changed = new Map(missing)
   changed.set(root + '/lists/l2', { ...list, incompleteTaskCount: 3 })
-  changed.set(root + '/tags/g2', { ...tag, deleted: true })
   changed.set(root + '/tasks/changed', task)
   return { state, missing, changed }
 }
@@ -301,7 +319,7 @@ test('3 プレビューは削除・変更・同一・順序・件数の差を判
   const files = new Map(state.files)
   assert.deepEqual(await run('previewSpaceRestore'), {
     missing: { tasks: 2, lists: 1, tags: 1 },
-    changed: { tasks: 1, lists: 1, tags: 1 },
+    changed: { tasks: 1, lists: 1, tags: 0 },
   })
   assert.equal(state.wrote, false)
   assert.deepEqual(state.documents, documents)
@@ -310,17 +328,117 @@ test('3 プレビューは削除・変更・同一・順序・件数の差を判
 
 test('4 既定では消えた分だけ復元し追加分と他スペースを保つ', async t => {
   const { state, missing } = fixture(t)
-  assert.deepEqual(await run('restoreSpaceBackup'), { restored: { tasks: 2, lists: 1, tags: 1 } })
+  const result = await run('restoreSpaceBackup')
   assert.deepEqual(state.documents, missing)
+  assert.deepEqual(result, { restored: { tasks: 2, lists: 1, tags: 1 }, skipped: 0 })
 })
 
 test('5 includeChanged で変更分を全体置換し余分なフィールドを消す', async t => {
   const { state, changed } = fixture(t)
-  assert.deepEqual(await run('restoreSpaceBackup', { ...request, includeChanged: true }), {
-    restored: { tasks: 3, lists: 2, tags: 2 },
-  })
+  const result = await run('restoreSpaceBackup', includeChanged)
   assert.deepEqual(state.documents, changed)
+  assert.deepEqual(result, { restored: { tasks: 3, lists: 2, tags: 1 }, skipped: 0 })
 })
+
+function familySpace(t) {
+  const editable = { editableByMemberIds: ['u1'] }
+  const restricted = { editableByMemberIds: ['u2'] }
+  const saved = { name: '保存時', ...editable }
+  const current = { name: '現在', ...editable }
+  return setup(t, {
+    lists: [{ id: 'l1', data: { ...saved, ...restricted } }],
+    tags: [{ id: 'g1', data: saved }],
+    tasks: [
+      { id: 't1', data: { ...saved, ...restricted } },
+      { id: 't2', data: saved },
+      { id: 't3', data: { name: '権限の指定なし' } },
+    ],
+  }, {
+    [root]: { type: 'family' },
+    [root + '/lists/l1']: current,
+    [root + '/tags/g1']: { ...current, ...restricted },
+    [root + '/tasks/t2']: { ...current, deleted: true },
+  })
+}
+
+test('レビュー1 家族スペースでは保存時と現在の編集権限でプレビューを絞る', async t => {
+  familySpace(t)
+  assert.deepEqual(await run('previewSpaceRestore'), { missing: { ...empty, tasks: 1 }, changed: empty })
+})
+
+test('レビュー1 家族スペースでは変更分を含めても編集権限のない文書を復元しない', async t => {
+  const { documents } = familySpace(t)
+  const expected = new Map(documents)
+  expected.set(root + '/tasks/t2', { name: '保存時', editableByMemberIds: ['u1'] })
+  const result = await run('restoreSpaceBackup', includeChanged)
+  assert.deepEqual(documents, expected)
+  assert.deepEqual(result, { restored: { ...empty, tasks: 1 }, skipped: 0 })
+})
+
+const savedSharing = { visibleToMemberIds: ['u1', 'u2'], editableByMemberIds: ['u1', 'u2'] }
+const currentSharing = { visibleToMemberIds: ['u1', 'u3'], editableByMemberIds: ['u1'] }
+
+test('レビュー2 共有範囲だけが違う文書は変更分に数えない', async t => {
+  setup(t, {
+    tags: [{ id: 'g1', data: { name: '同じタグ', ...savedSharing } }],
+  }, {
+    [root + '/tags/g1']: { name: '同じタグ', ...currentSharing },
+  })
+  assert.deepEqual(await run('previewSpaceRestore'), { missing: empty, changed: empty })
+})
+
+const savedTask = { name: '保存時', ...savedSharing }
+const currentTask = { name: '現在', extra: true, ...currentSharing }
+const restoredTask = { name: '保存時', ...currentSharing }
+
+for (const [label, current, expected] of [
+  ['変更済み', currentTask, restoredTask],
+  ['削除済み', { ...currentTask, deleted: true }, restoredTask],
+  ['共有範囲の指定なし', { name: '現在' }, { name: '保存時' }],
+  ['文書なし', undefined, savedTask],
+]) {
+  test('レビュー2 ' + label + 'のタスクを復元したときの共有範囲と内容を確認する', async t => {
+    const path = root + '/tasks/t1'
+    const { documents } = setup(t, {
+      tasks: [{ id: 't1', data: savedTask }],
+    }, current ? { [path]: current } : {})
+    await run('restoreSpaceBackup', includeChanged)
+    assert.deepEqual(documents.get(path), expected)
+  })
+}
+
+test('レビュー3 保存時に削除済みのタスクで現在の有効なタスクを上書きしない', async t => {
+  const active = { name: '現在', deleted: false }
+  const path = root + '/tasks/t1'
+  const { documents } = setup(t, {
+    tasks: [{ id: 't1', data: { name: '保存時', deleted: true } }],
+  }, { [path]: active })
+  const result = await run('restoreSpaceBackup', includeChanged)
+  assert.deepEqual(documents.get(path), active)
+  assert.deepEqual(result, { restored: empty, skipped: 0 })
+})
+
+for (const [label, later] of [
+  ['編集', { name: '退避後' }],
+  ['削除', { name: '退避前', deleted: true }],
+]) {
+  test('レビュー4 退避後の' + label + 'はスキップし、退避前の変更は復元する', async t => {
+    const saved = { name: '保存時' }
+    const earlier = { name: '退避前' }
+    const path = root + '/tasks/later'
+    const state = setup(t, {
+      tasks: ['earlier', 'later'].map(id => ({ id, data: saved })),
+    }, {
+      [root + '/tasks/earlier']: earlier,
+      [path]: earlier,
+    })
+    state.afterSave = () => state.editAfterBackup(path, later)
+    const result = await run('restoreSpaceBackup', includeChanged)
+    assert.deepEqual(state.documents.get(root + '/tasks/earlier'), saved)
+    assert.deepEqual(state.documents.get(path), later)
+    assert.deepEqual(result, { restored: { ...empty, tasks: 1 }, skipped: 1 })
+  })
+}
 
 test('6 入れ子と配列の日時だけを Timestamp に復元する', async t => {
   const time = { _seconds: 1234567890, _nanoseconds: 123456789 }
@@ -337,6 +455,28 @@ test('6 入れ子と配列の日時だけを Timestamp に復元する', async t
   assert.deepEqual(await run('previewSpaceRestore'), { missing: empty, changed: empty })
 })
 
+for (const [label, seconds, nanos] of [
+  ['秒の下限未満', -62135596801, 0],
+  ['秒の上限超過', 253402300800, 0],
+  ['ナノ秒の下限未満', 0, -1],
+  ['ナノ秒の上限超過', 0, 1000000000],
+  ['小数の秒', 0.5, 0],
+  ['小数のナノ秒', 0, 0.5],
+]) {
+  test('レビュー5 ' + label + 'はマップのまま全件復元し再実行は0件になる', async t => {
+    const time = { _seconds: seconds, _nanoseconds: nanos }
+    const tasks = [
+      { id: 't1', data: { name: '通常のタスク' } },
+      { id: 't2', data: { time } },
+    ]
+    const { documents } = setup(t, { tasks })
+    const result = await run('restoreSpaceBackup')
+    for (const { id, data } of tasks) assert.deepEqual(documents.get(root + '/tasks/' + id), data)
+    assert.deepEqual(result, { restored: { ...empty, tasks: 2 }, skipped: 0 })
+    assert.deepEqual(await run('restoreSpaceBackup'), { restored: empty, skipped: 0 })
+  })
+}
+
 test('7 タスク書き込み前にリストを保存し既存の件数を保ち新規は0にする', async t => {
   const { state } = fixture(t)
   state.beforeWrite = (ref, data) => {
@@ -345,7 +485,7 @@ test('7 タスク書き込み前にリストを保存し既存の件数を保ち
       assert.ok(state.documents.has(root + '/tags/g1'))
     }
   }
-  await run('restoreSpaceBackup', { ...request, includeChanged: true })
+  await run('restoreSpaceBackup', includeChanged)
   assert.equal(state.documents.get(root + '/lists/l1').incompleteTaskCount, 0)
   assert.equal(state.documents.get(root + '/lists/l2').incompleteTaskCount, 3)
 })
@@ -374,7 +514,10 @@ test('8 書き込み前に現在のスペースを退避し日次ファイルを
 test('8 退避の保存に失敗したら復元を中止する', async t => {
   const { state } = fixture(t)
   state.failSave = true
-  await rejectsWithoutWrites(state, () => run('restoreSpaceBackup'))
+  await rejectsWithoutWrites(state, () => run('restoreSpaceBackup'), {
+    code: 'unavailable',
+    message: '今の状態を保存できなかったため、復元を中止しました。',
+  })
   assert.equal(state.saveFailed, true)
 })
 
@@ -384,11 +527,12 @@ test('9 トランザクション開始前に追加されたタスクを古い判
   const concurrent = { name: '同時に追加', listId: 'l1' }
   assert.equal((await run('previewSpaceRestore')).missing.tasks, 2)
   state.beforeTransaction = () => {
-    state.documents.set(path, concurrent)
+    state.editAfterBackup(path, concurrent)
     state.beforeTransaction = undefined
   }
-  assert.deepEqual(await run('restoreSpaceBackup'), { restored: { tasks: 1, lists: 1, tags: 1 } })
+  const result = await run('restoreSpaceBackup')
   assert.deepEqual(state.documents.get(path), concurrent)
+  assert.deepEqual(result, { restored: { tasks: 1, lists: 1, tags: 1 }, skipped: 0 })
 })
 
 function manyTasks(t) {
@@ -401,23 +545,39 @@ function manyTasks(t) {
 
 test('10 401件を200件以下の組で全件復元し再実行は0件になる', async t => {
   const { tasks, state: { documents } } = manyTasks(t)
-  assert.deepEqual(await run('restoreSpaceBackup'), { restored: { ...empty, tasks: tasks.length } })
+  const result = await run('restoreSpaceBackup')
   for (const { id, data } of tasks) assert.deepEqual(documents.get(root + '/tasks/' + id), data)
-  assert.deepEqual(await run('restoreSpaceBackup'), { restored: empty })
+  assert.deepEqual(result, { restored: { ...empty, tasks: tasks.length }, skipped: 0 })
+  assert.deepEqual(await run('restoreSpaceBackup'), { restored: empty, skipped: 0 })
 })
 
 test('10 途中の組で失敗したら再実行で残りだけを復元する', async t => {
   const { tasks, state } = manyTasks(t)
   state.beforeTransaction = () => { state.failCommit = state.wrote }
-  await assert.rejects(() => run('restoreSpaceBackup'), Error)
+  await assert.rejects(() => run('restoreSpaceBackup'), {
+    code: 'aborted',
+    message: '復元が途中で止まりました。もう一度復元すると、残りが戻ります。',
+  })
   const saved = tasks.filter(({ id }) => state.documents.has(root + '/tasks/' + id))
   assert.ok(saved.length > 0 && saved.length <= 200)
   state.beforeTransaction = undefined
   state.failCommit = false
   assert.deepEqual(await run('restoreSpaceBackup'), {
     restored: { ...empty, tasks: tasks.length - saved.length },
+    skipped: 0,
   })
   for (const { id, data } of tasks) assert.deepEqual(state.documents.get(root + '/tasks/' + id), data)
+})
+
+test('レビュー6 復元途中で所有者権限を失ったら permission-denied で残りの書き込みを止める', async t => {
+  const { tasks, state } = manyTasks(t)
+  state.beforeTransaction = () => {
+    if (state.wrote) state.documents.set(root + '/members/u1', { ...member, role: 'member' })
+  }
+  await assert.rejects(() => run('restoreSpaceBackup'), { code: 'permission-denied' })
+  const saved = tasks.filter(({ id }) => state.documents.has(root + '/tasks/' + id))
+  assert.ok(saved.length > 0 && saved.length <= 200)
+  for (const { id, data } of saved) assert.deepEqual(state.documents.get(root + '/tasks/' + id), data)
 })
 
 for (const name of readers) {
