@@ -15,6 +15,7 @@ import {
 } from '@/services/cloudFunctionsService'
 import { db } from '@/services/firebase'
 import ThemeSection from '@/components/settings/ThemeSection.vue'
+import SpaceRestoreSection from '@/components/settings/SpaceRestoreSection.vue'
 import {
   clearAllUserData,
   exportUserData,
@@ -900,6 +901,13 @@ async function handleRunDataMigration(): Promise<void> {
         class="space-y-6"
         data-testid="settings-data"
       >
+        <SpaceRestoreSection
+          v-if="spaceStore.currentSpaceId && !spaceStore.useLegacyPath && currentMembership?.role === 'owner' && currentMembership.status === 'active'"
+          :key="spaceStore.currentSpaceId"
+          :space-id="spaceStore.currentSpaceId"
+          :active="activeSettingsTab === 'data'"
+          :reload-scoped-data="reloadScopedData"
+        />
         <!-- インポートとデータ更新 -->
         <section class="bg-surface rounded-lg border border-line overflow-hidden">
         <div class="px-4 py-3 border-b border-line-subtle">

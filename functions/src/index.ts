@@ -23,6 +23,7 @@ export { dailyMaintenance, dailyBackupJob, dailyNewsPipeline } from './scheduled
 
 // 自動バックアップ関数をエクスポート
 export { manualBackup, listBackups, restoreFromBackup } from './scheduledBackup'
+export { listSpaceBackups, previewSpaceRestore, restoreSpaceBackup } from './spaceRestore'
 
 // スマートリスト集計関数をエクスポート
 export {
