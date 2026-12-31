@@ -145,4 +145,55 @@ describe('圏外での所属とリストの取得', () => {
       expect(store.lists.map((list) => list.name)).toEqual(['Inbox'])
     }
   })
+
+  async function readSpaceAfterInit(store: ReturnType<typeof useSpaceStore>) {
+    await store.initSpace()
+    return { useLegacyPath: store.useLegacyPath, currentSpaceId: store.currentSpaceId }
+  }
+
+  it('所属キャッシュがあるとき、同時に初期化した両方の呼び出し元が個人スペースを使える', async () => {
+    const store = useSpaceStore()
+    const cached = { ...memberships, metadata: { fromCache: true } }
+    let resolve!: (value: typeof cached) => void
+    mocks.cache.mockResolvedValueOnce(cached)
+    mocks.cache.mockReturnValue(new Promise<typeof cached>((res) => { resolve = res }))
+    mocks.server.mockResolvedValue(memberships)
+
+    const first = readSpaceAfterInit(store)
+    const second = readSpaceAfterInit(store)
+    await vi.advanceTimersByTimeAsync(0)
+    resolve(cached)
+
+    const expected = { useLegacyPath: false, currentSpaceId: buildPersonalSpaceId(uid) }
+    expect(await Promise.all([first, second])).toEqual([expected, expected])
+  })
+
+  it('所属キャッシュがなくサーバーの応答を待つとき、両方の初期化が所属の反映後に完了する', async () => {
+    const store = useSpaceStore()
+    mocks.cache.mockRejectedValue(new Error('cache-miss'))
+    let resolve!: (value: typeof memberships) => void
+    mocks.server.mockReturnValue(new Promise<typeof memberships>((res) => { resolve = res }))
+
+    const first = readSpaceAfterInit(store)
+    const second = readSpaceAfterInit(store)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.server).toHaveBeenCalled()
+    resolve(memberships)
+
+    const expected = { useLegacyPath: false, currentSpaceId: buildPersonalSpaceId(uid) }
+    expect(await Promise.all([first, second])).toEqual([expected, expected])
+  })
+
+  it('同時に初期化して空の所属キャッシュを取得しても、online 1回でサーバーへの再取得は1回だけ', async () => {
+    const store = useSpaceStore()
+    await Promise.all([store.initSpace(), store.initSpace()])
+    expect(store.initialized).toBe(false)
+    mocks.server.mockClear()
+    mocks.server.mockResolvedValue(memberships)
+
+    await online()
+
+    expect(mocks.server).toHaveBeenCalledOnce()
+    expect(store.initialized).toBe(true)
+  })
 })

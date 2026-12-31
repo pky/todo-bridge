@@ -22,8 +22,10 @@ export const useAuthStore = defineStore('auth', () => {
   let validatingUid: string | null = null
   let accessValidationPromise: Promise<void> | null = null
   let initialClaimsPromise: Promise<void> | null = null
-  let pendingLogin: { failure?: { uid: string; error: Error } } | null = null
+  type PendingLogin = { failure?: { uid: string; error: Error } }
+  let pendingLogin: PendingLogin | null = null
   let retryUser: User | null = null
+  let retryAfterValidation = false
 
   const isAuthenticated = computed(() => !!user.value)
 
@@ -57,9 +59,24 @@ export const useAuthStore = defineStore('auth', () => {
     if (document.visibilityState === 'visible') retryValidation()
   }
 
+  function retryWhenOnline() {
+    if (accessValidationPromise) {
+      retryAfterValidation = true
+      return
+    }
+    retryValidation()
+  }
+
+  function enableRetry(firebaseUser: User) {
+    retryUser = firebaseUser
+    window.addEventListener('online', retryWhenOnline)
+    document.addEventListener('visibilitychange', retryWhenVisible)
+  }
+
   function cancelRetry() {
     retryUser = null
-    window.removeEventListener('online', retryValidation)
+    retryAfterValidation = false
+    window.removeEventListener('online', retryWhenOnline)
     document.removeEventListener('visibilitychange', retryWhenVisible)
   }
 
@@ -104,14 +121,17 @@ export const useAuthStore = defineStore('auth', () => {
     cancelRetry()
     const generation = ++validationGeneration
     const canRetry = allowInitialDisplay && !pendingLogin
+    if (canRetry) enableRetry(firebaseUser)
     validatingUid = firebaseUser.uid
     let resolveInitialClaims!: () => void
     initialClaimsPromise = new Promise<void>((resolve) => { resolveInitialClaims = resolve })
     accessValidationPromise = (async () => {
+      let claimsResolved = false
       try {
         let isNewsViewer = false
         try {
           const token = await firebaseUser.getIdTokenResult()
+          claimsResolved = true
           isNewsViewer = token.claims.newsRole === 'viewer'
         } catch {
           // claimを確認できない場合は従来の利用許可検証へ進む。
@@ -128,18 +148,19 @@ export const useAuthStore = defineStore('auth', () => {
           await validateCurrentUserAccessApi()
         }
         if (generation !== validationGeneration) return
+        cancelRetry()
         if (!user.value) user.value = mapFirebaseUser(firebaseUser)
         accessValidatedUid.value = firebaseUser.uid
       } catch (failure) {
         if (generation !== validationGeneration) return
         const code = accessErrorCode(failure)
-        const denied = code === 'functions/permission-denied' || code === 'functions/unauthenticated'
+        const denied = code === 'functions/permission-denied'
+          || (claimsResolved && code === 'functions/unauthenticated')
         if (canRetry && !pendingLogin && !denied) {
-          retryUser = firebaseUser
-          window.addEventListener('online', retryValidation)
-          document.addEventListener('visibilitychange', retryWhenVisible)
+          console.warn(typeof code === 'string' ? code : undefined)
           return
         }
+        cancelRetry()
         const formattedError = formatAccessError(failure)
         // 認証通知の検証が先に失敗しても、同じログインで再検証しない。
         if (pendingLogin) pendingLogin.failure = { uid: firebaseUser.uid, error: formattedError }
@@ -157,6 +178,7 @@ export const useAuthStore = defineStore('auth', () => {
       if (generation === validationGeneration) {
         validatingUid = null
         accessValidationPromise = null
+        if (retryAfterValidation) retryValidation()
       }
     }
   }
@@ -239,12 +261,13 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function login(signIn: () => Promise<{ user: User }>) {
-    pendingLogin = {}
+    const loginAttempt: PendingLogin = {}
+    pendingLogin = loginAttempt
     loading.value = true
     error.value = null
     try {
       const result = await signIn()
-      const failure = pendingLogin.failure
+      const failure = loginAttempt.failure
       if (failure?.uid === result.user.uid) throw failure.error
       await validateAuthorizedUser(result.user)
     } catch (e) {
@@ -252,8 +275,10 @@ export const useAuthStore = defineStore('auth', () => {
       error.value = formattedError.message
       throw formattedError
     } finally {
-      pendingLogin = null
-      loading.value = false
+      if (pendingLogin === loginAttempt) {
+        pendingLogin = null
+        loading.value = false
+      }
     }
   }
 
@@ -269,8 +294,9 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
+    const unverifiedUser = retryUser
     cancelRetry()
-    validationGeneration += 1
+    const generation = ++validationGeneration
     validatingUid = null
     accessValidationPromise = null
     loading.value = true
@@ -282,6 +308,9 @@ export const useAuthStore = defineStore('auth', () => {
       accessValidatedUid.value = null
       accessMode.value = null
     } catch (e) {
+      if (generation === validationGeneration && unverifiedUser && user.value?.uid === unverifiedUser.uid) {
+        enableRetry(unverifiedUser)
+      }
       error.value = e instanceof Error ? e.message : 'ログアウトに失敗しました'
       throw e
     } finally {

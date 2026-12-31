@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { onScopeDispose, ref } from 'vue'
 import { collection, doc, getDocs, getDocsFromCache, getDocsFromServer } from 'firebase/firestore'
 import { db } from '@/services/firebase'
 import { useAuthStore } from './auth'
@@ -29,6 +29,14 @@ export const useSpaceStore = defineStore('space', () => {
   const personalSpaceMigrationChecked = ref(false)
   const initializedUserId = ref<string | null>(null)
   let initializationGeneration = 0
+  let retryMemberships: (() => void) | null = null
+
+  function cancelMembershipRetry() {
+    if (retryMemberships) window.removeEventListener('online', retryMemberships)
+    retryMemberships = null
+  }
+
+  onScopeDispose(cancelMembershipRetry)
 
   function isCurrentUser(userId: string, generation: number): boolean {
     const authStore = useAuthStore()
@@ -90,15 +98,38 @@ export const useSpaceStore = defineStore('space', () => {
     localStorage.setItem(CURRENT_SPACE_KEY, defaultSpaceId)
   }
 
-  async function refreshMembershipsInBackground(userId: string, force = false) {
-    const generation = initializationGeneration
-    if (!isCurrentUser(userId, generation)) return
+  function waitForOnline(userId: string, generation: number, force: boolean) {
+    cancelMembershipRetry()
+    retryMemberships = () => {
+      cancelMembershipRetry()
+      if (!isCurrentUser(userId, generation)) return
+      void refreshMemberships(userId, generation, force, true).catch(() => {
+        if (isCurrentUser(userId, generation)) waitForOnline(userId, generation, force)
+      })
+    }
+    window.addEventListener('online', retryMemberships)
+  }
 
+  async function refreshMemberships(userId: string, generation: number, force: boolean, serverOnly = false) {
     const membershipCollection = collection(db, 'users', userId, 'memberships')
-    const snapshot = await getServerFirstSnapshot(membershipCollection, userId, generation)
-
+    const snapshot = serverOnly
+      ? await getDocsFromServer(membershipCollection)
+      : await getServerFirstSnapshot(membershipCollection, userId, generation)
     if (!snapshot || !isCurrentUser(userId, generation)) return
 
+    if (snapshot.empty && snapshot.metadata?.fromCache) {
+      // 並行する呼び出しで確定した所属を、空のキャッシュで上書きしない。
+      if (initialized.value) return
+      memberships.value = []
+      currentSpaceId.value = buildPersonalSpaceId(userId)
+      useLegacyPath.value = false
+      initialized.value = false
+      initializedUserId.value = userId
+      waitForOnline(userId, generation, force)
+      return
+    }
+
+    cancelMembershipRetry()
     applyMembershipSnapshot(snapshot, userId)
 
     try {
@@ -119,37 +150,26 @@ export const useSpaceStore = defineStore('space', () => {
       clear()
     }
 
-    if (initialized.value && !force) {
+    if ((initialized.value || retryMemberships) && !force) {
       return
     }
 
+    cancelMembershipRetry()
     const userId = authStore.user.uid
     const generation = initializationGeneration
-    const membershipCollection = collection(db, 'users', userId, 'memberships')
 
     if (!force) {
+      const membershipCollection = collection(db, 'users', userId, 'memberships')
       const cachedSnapshot = await getCachedSnapshot(membershipCollection)
       if (!isCurrentUser(userId, generation)) return
       if (cachedSnapshot && !cachedSnapshot.empty) {
         applyMembershipSnapshot(cachedSnapshot, userId)
-        void refreshMembershipsInBackground(userId)
+        void refreshMemberships(userId, generation, force)
         return
       }
     }
 
-    const snapshot = await getServerFirstSnapshot(membershipCollection, userId, generation)
-    if (!snapshot || !isCurrentUser(userId, generation)) return
-    applyMembershipSnapshot(snapshot, userId)
-
-    try {
-      await maybeMigratePersonalSpace(userId, generation, force)
-    } catch (error) {
-      console.warn('[spaceStore] Failed to migrate personal space:', error)
-    }
-
-    if (snapshot.empty) {
-      return
-    }
+    await refreshMemberships(userId, generation, force)
   }
 
   function selectSpace(spaceId: string) {
@@ -160,6 +180,7 @@ export const useSpaceStore = defineStore('space', () => {
   }
 
   function clear() {
+    cancelMembershipRetry()
     initializationGeneration += 1
     currentSpaceId.value = null
     memberships.value = []
