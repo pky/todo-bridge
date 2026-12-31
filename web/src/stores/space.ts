@@ -11,6 +11,7 @@ import { deleteCachedDocumentSearchIndex } from '@/services/documentSearchCache'
 
 const CURRENT_SPACE_KEY = 'rertm-current-space-id'
 const PERSONAL_SPACE_MIGRATION_KEY_PREFIX = 'rertm-personal-space-migrated'
+const MEMBERSHIP_RETRY_INTERVAL_MS = 30_000
 type ScopedCollectionName = 'lists' | 'tasks' | 'tags'
 type ScopedCollectionPath<T extends ScopedCollectionName> =
   ['users', string, T] | ['spaces', string, T]
@@ -30,8 +31,10 @@ export const useSpaceStore = defineStore('space', () => {
   const initializedUserId = ref<string | null>(null)
   let initializationGeneration = 0
   let retryMemberships: (() => void) | null = null
+  let membershipRetryTimer: number | undefined
 
   function cancelMembershipRetry() {
+    window.clearTimeout(membershipRetryTimer)
     if (retryMemberships) window.removeEventListener('online', retryMemberships)
     retryMemberships = null
   }
@@ -98,16 +101,18 @@ export const useSpaceStore = defineStore('space', () => {
     localStorage.setItem(CURRENT_SPACE_KEY, defaultSpaceId)
   }
 
-  function waitForOnline(userId: string, generation: number, force: boolean) {
+  function scheduleMembershipRetry(userId: string, generation: number, force: boolean) {
     cancelMembershipRetry()
     retryMemberships = () => {
       cancelMembershipRetry()
       if (!isCurrentUser(userId, generation)) return
       void refreshMemberships(userId, generation, force, true).catch(() => {
-        if (isCurrentUser(userId, generation)) waitForOnline(userId, generation, force)
+        if (!initialized.value && isCurrentUser(userId, generation)) scheduleMembershipRetry(userId, generation, force)
       })
     }
     window.addEventListener('online', retryMemberships)
+    // 弱い電波から回復したときは online が発火しない。
+    membershipRetryTimer = window.setTimeout(retryMemberships, MEMBERSHIP_RETRY_INTERVAL_MS)
   }
 
   async function refreshMemberships(userId: string, generation: number, force: boolean, serverOnly = false) {
@@ -125,7 +130,7 @@ export const useSpaceStore = defineStore('space', () => {
       useLegacyPath.value = false
       initialized.value = false
       initializedUserId.value = userId
-      waitForOnline(userId, generation, force)
+      scheduleMembershipRetry(userId, generation, force)
       return
     }
 

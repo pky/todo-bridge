@@ -102,6 +102,53 @@ describe('圏外での所属とリストの取得', () => {
     expect(mocks.server).toHaveBeenCalledTimes(3)
   })
 
+  it('online がなくても所属を30秒ごとに再取得し、成功すると保存済みのスペースに切り替えて停止する', async () => {
+    useSpaceStore().selectSpace(savedSpace)
+    setActivePinia(createPinia())
+    setUser(uid)
+    const store = useSpaceStore()
+    try {
+      await store.initSpace()
+      expect(store.initialized).toBe(false)
+      expect(store.currentSpaceId).toBe(buildPersonalSpaceId(uid))
+      expect(mocks.server).toHaveBeenCalledOnce()
+
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(mocks.server).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.server).toHaveBeenCalledTimes(2)
+      expect(store.initialized).toBe(false)
+
+      mocks.server.mockResolvedValueOnce(memberships)
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(mocks.server).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.server).toHaveBeenCalledTimes(3)
+      expect(store.initialized).toBe(true)
+      expect(store.currentSpaceId).toBe(savedSpace)
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.server).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.clearAllTimers()
+    }
+  })
+
+  it('所属の再取得を待つ間に clear() を呼ぶと、30秒経っても再取得しない', async () => {
+    const store = useSpaceStore()
+    try {
+      await store.initSpace()
+      expect(store.initialized).toBe(false)
+      expect(mocks.server).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(15_000)
+      store.clear()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mocks.server).toHaveBeenCalledOnce()
+    } finally {
+      vi.clearAllTimers()
+    }
+  })
+
   it.each(['clear', '利用者変更'])('A 再取得中の%s後は古い所属を反映せず、次のonlineでも取得しない', async (action) => {
     const store = useSpaceStore()
     await store.initSpace()
