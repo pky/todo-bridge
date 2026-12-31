@@ -115,6 +115,16 @@ export const useSpaceStore = defineStore('space', () => {
     membershipRetryTimer = window.setTimeout(retryMemberships, MEMBERSHIP_RETRY_INTERVAL_MS)
   }
 
+  // 所属が分からない間は旧パスへ書かず、個人スペースのパスを使って取り直しを待つ。
+  function holdPersonalPathUntilMembershipsKnown(userId: string, generation: number, force: boolean) {
+    memberships.value = []
+    currentSpaceId.value = buildPersonalSpaceId(userId)
+    useLegacyPath.value = false
+    initialized.value = false
+    initializedUserId.value = userId
+    scheduleMembershipRetry(userId, generation, force)
+  }
+
   async function refreshMemberships(
     userId: string,
     generation: number,
@@ -131,12 +141,7 @@ export const useSpaceStore = defineStore('space', () => {
     if (snapshot.empty && snapshot.metadata?.fromCache) {
       // 並行する呼び出しで確定した所属を、空のキャッシュで上書きしない。
       if (initialized.value) return
-      memberships.value = []
-      currentSpaceId.value = buildPersonalSpaceId(userId)
-      useLegacyPath.value = false
-      initialized.value = false
-      initializedUserId.value = userId
-      scheduleMembershipRetry(userId, generation, force)
+      holdPersonalPathUntilMembershipsKnown(userId, generation, force)
       return
     }
 
@@ -194,7 +199,7 @@ export const useSpaceStore = defineStore('space', () => {
       await refreshMemberships(userId, generation, force, requirePersonal, requirePersonal)
     } catch (error) {
       if (requirePersonal && !initialized.value && isCurrentUser(userId, generation)) {
-        scheduleMembershipRetry(userId, generation, force)
+        holdPersonalPathUntilMembershipsKnown(userId, generation, force)
       }
       throw error
     }

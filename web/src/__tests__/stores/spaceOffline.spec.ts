@@ -72,6 +72,39 @@ describe('圏外での所属とリストの取得', () => {
     vi.useRealTimers()
   })
 
+  it.each(['online', '30秒経過'])('圏外でノートが先に初期化を試みると、%sによる再取得まで個人スペースを使う', async (trigger) => {
+    const store = useSpaceStore()
+    const personalId = buildPersonalSpaceId(uid)
+
+    await expect(store.initSpace(false, { requirePersonal: true })).rejects.toMatchObject({ code: 'unavailable' })
+    expect.soft(store.currentSpaceId).toBe(personalId)
+    expect.soft(store.useLegacyPath).toBe(false)
+    expect(store.initialized).toBe(false)
+
+    await store.initSpace()
+    expect(mocks.cache).toHaveBeenCalledOnce()
+    expect(mocks.server).toHaveBeenCalledOnce()
+    expect(mocks.fallback).not.toHaveBeenCalled()
+    for (const name of ['tasks', 'lists', 'tags'] as const) {
+      expect.soft(store.getCollectionPath(name)).toEqual(['spaces', personalId, name])
+    }
+
+    mocks.migrate.mockResolvedValueOnce({ success: true })
+    mocks.server.mockResolvedValueOnce(memberships)
+    if (trigger === 'online') {
+      await online()
+    } else {
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(mocks.server).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    expect(mocks.server).toHaveBeenCalledTimes(2)
+    expect(store.initialized).toBe(true)
+    expect(store.currentSpaceId).toBe(personalId)
+    expect(store.useLegacyPath).toBe(false)
+    expect(store.memberships.map(member => member.spaceId)).toEqual([personalId, savedSpace])
+  })
+
   it('A 空のキャッシュでは個人スペースを使い、再取得に失敗したら次のonlineを待つ', async () => {
     useSpaceStore().selectSpace(savedSpace)
     setActivePinia(createPinia())
