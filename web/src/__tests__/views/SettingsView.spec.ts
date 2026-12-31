@@ -74,6 +74,11 @@ vi.mock('@/services/firebase', () => ({
   db: {},
 }))
 
+vi.mock('firebase/functions', () => ({
+  getFunctions: vi.fn(),
+  httpsCallable: vi.fn(() => vi.fn().mockResolvedValue({ data: { success: true, listsUpdated: 0 } })),
+}))
+
 vi.mock('firebase/firestore', () => ({
   collection: vi.fn((...args: unknown[]) => args),
   collectionGroup: vi.fn((...args: unknown[]) => args),
@@ -221,6 +226,106 @@ describe('SettingsView', () => {
       await flushPromises()
       return wrapper
     }
+
+    const preparing = 'スペースの準備が終わっていません。ページを読み直してから、もう一度お試しください。'
+
+    function prepareSharedSpace() {
+      const space = useSpaceStore()
+      vi.spyOn(space, 'initSpace').mockResolvedValue(undefined)
+      space.$patch({ currentSpaceId: scope.spaceId, useLegacyPath: false, initialized: true })
+      return space
+    }
+
+    it.each(actions)('$label は旧保存先のままなら実行せず準備中のエラーを表示する', async ({ label, service }) => {
+      const space = useSpaceStore()
+      vi.spyOn(space, 'initSpace').mockImplementation(async () => {
+        space.$patch({ currentSpaceId: `personal_${uid}`, useLegacyPath: true, initialized: true })
+      })
+      const wrapper = await clickAction(label)
+      try {
+        expect(importService[service]).not.toHaveBeenCalled()
+        const panel = wrapper.get('[data-testid="settings-data"]')
+        expect(panel.text()).toContain(preparing)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('バックアップの取得に失敗したらファイルを作らずエラーを表示する', async () => {
+      prepareSharedSpace()
+      const createObjectURL = vi.fn()
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL = createObjectURL
+        static revokeObjectURL = vi.fn()
+      })
+      vi.mocked(importService.exportUserData).mockRejectedValue(new Error('サーバーに接続できません'))
+      const wrapper = await clickAction('バックアップをダウンロード')
+      try {
+        expect(importService.exportUserData).toHaveBeenCalledWith(uid, scope)
+        expect(createObjectURL).not.toHaveBeenCalled()
+        expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
+        expect(wrapper.get('[data-testid="settings-data"]').text()).toContain('サーバーに接続できません')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('全削除の確認ダイアログに対象スペースの表示名を含める', async () => {
+      const space = prepareSharedSpace()
+      const displayName = '共同作業'
+      space.$patch({
+        memberships: [{ spaceId: scope.spaceId, displayName, role: 'member', status: 'active', joinedAt: null }],
+      })
+      const confirm = vi.fn(() => false)
+      vi.stubGlobal('confirm', confirm)
+      const wrapper = await clickAction('このスペースのデータを削除')
+      try {
+        expect(confirm).toHaveBeenCalledWith(expect.stringContaining(displayName))
+        expect(importService.clearAllUserData).not.toHaveBeenCalled()
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('取り込み成功後はファイルを選び直すまで同じファイルを再度取り込めない', async () => {
+      prepareSharedSpace()
+      const wrapper = await clickAction('インポート開始')
+      try {
+        const panel = wrapper.get('[data-testid="settings-data"]')
+        expect(panel.text()).toContain('取り込みました')
+        const button = panel.findAll<HTMLButtonElement>('button').find(item => item.text() === 'インポート開始')
+        if (!button) throw new Error('インポート開始ボタンが見つかりません')
+        button.element.click()
+        await flushPromises()
+        expect(importService.importRTMData).toHaveBeenCalledTimes(1)
+        expect(button.element.disabled).toBe(true)
+        expect(panel.text()).toContain('RTMエクスポートJSONを選択')
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it.each(['初期化失敗', '所属未確認', '旧保存先'])('データ更新は%sのときに読み書きしない', async (failure) => {
+      const space = useSpaceStore()
+      const init = vi.spyOn(space, 'initSpace').mockResolvedValue(undefined)
+      if (failure === '初期化失敗') init.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('所属確認失敗'))
+      space.$patch({
+        currentSpaceId: `personal_${uid}`,
+        initialized: failure === '旧保存先',
+        useLegacyPath: failure === '旧保存先',
+      })
+      const wrapper = await clickAction('データ更新を実行')
+      try {
+        expect(init).toHaveBeenCalled()
+        expect(getDocsMock).not.toHaveBeenCalled()
+        expect(getDocsFromServer).not.toHaveBeenCalled()
+        expect(writeBatch).not.toHaveBeenCalled()
+        const panel = wrapper.get('[data-testid="settings-data"]')
+        expect(panel.text()).toContain(failure === '旧保存先' ? preparing : 'スペースを確認できませんでした')
+      } finally {
+        wrapper.unmount()
+      }
+    })
 
     it.each(actions)('$label は所属確認が終わるまで待ち、確定したスペースを使う', async ({ label, service }) => {
       const space = useSpaceStore()

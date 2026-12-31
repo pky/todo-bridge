@@ -1,17 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { RTMExport } from '@/types/rtm'
 
 const setDocument = vi.hoisted(() => vi.fn())
+const readDocs = vi.hoisted(() => vi.fn())
+const readServer = vi.hoisted(() => vi.fn((path: string) => readDocs(path)))
+const createBatch = vi.hoisted(() => vi.fn(() => ({
+  set: setDocument,
+  delete: vi.fn(),
+  commit: vi.fn().mockResolvedValue(undefined),
+})))
 
 // Firebase Firestore のモック
 vi.mock('firebase/firestore', () => ({
   collection: vi.fn((_db, ...segments: string[]) => segments.join('/')),
-  getDocs: vi.fn(),
-  writeBatch: vi.fn(() => ({
-    set: setDocument,
-    delete: vi.fn(),
-    commit: vi.fn().mockResolvedValue(undefined),
-  })),
+  getDocs: readDocs,
+  getDocsFromServer: readServer,
+  writeBatch: createBatch,
   doc: vi.fn((path: string) => ({ path, id: path.split('/').at(-1) })),
   Timestamp: { fromDate: (date: Date) => date.getTime() },
 }))
@@ -79,6 +83,48 @@ describe('Import Service', () => {
       for (const name of ['lists', 'tasks', 'tags'] as const) {
         expect(setDocument).toHaveBeenCalledWith({ path: `users/${uid}/${name}`, id: name }, legacyDocuments[name])
       }
+    })
+  })
+
+  describe('サーバーからの取得に失敗した場合', () => {
+    const uid = 'member-1'
+    const scope = { spaceId: 'shared-space', useLegacyPath: false }
+    const offline = new Error('サーバーに接続できません')
+    const snapshot = {
+      empty: false,
+      docs: [{ id: 'item-1', ref: { id: 'item-1' }, data: () => ({ name: '保存済みの項目' }) }],
+    }
+    const batch = { set: setDocument, delete: vi.fn(), commit: vi.fn().mockResolvedValue(undefined) }
+
+    afterEach(() => {
+      readDocs.mockReset()
+      readServer.mockReset()
+      createBatch.mockReset()
+    })
+
+    function failServerRead(name: string) {
+      // 通常の取得では圏外でもキャッシュが返る。
+      readDocs.mockResolvedValue(snapshot)
+      readServer.mockImplementation(async (path: string) => {
+        if (path === `spaces/${scope.spaceId}/${name}`) throw offline
+        return snapshot
+      })
+    }
+
+    it.each(['tasks', 'lists', 'tags'])('%s を取得できないときはバックアップを返さない', async (name) => {
+      failServerRead(name)
+      const { exportUserData } = await import('@/services/importService')
+      await expect(exportUserData(uid, scope)).rejects.toThrow(offline.message)
+    })
+
+    it.each(['tasks', 'lists', 'tags'])('%s を取得できないときは1件も削除しない', async (name) => {
+      failServerRead(name)
+      createBatch.mockReturnValue(batch)
+      const { clearAllUserData } = await import('@/services/importService')
+      const result = await clearAllUserData(uid, scope)
+      expect(batch.delete).not.toHaveBeenCalled()
+      expect(batch.commit).not.toHaveBeenCalled()
+      expect(result.success).toBe(false)
     })
   })
 
