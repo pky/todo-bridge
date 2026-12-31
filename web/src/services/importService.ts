@@ -1,4 +1,4 @@
-import { collection, doc, writeBatch, Timestamp, getDocs } from 'firebase/firestore'
+import { collection, doc, writeBatch, Timestamp, getDocsFromServer } from 'firebase/firestore'
 import { db } from '@/services/firebase'
 import type { RTMExport } from '@/types/rtm'
 import {
@@ -232,59 +232,23 @@ export interface ClearResult {
  */
 export async function clearAllUserData(userId: string, scope?: ImportScope): Promise<ClearResult> {
   try {
-    const { tasksCollection, listsCollection, tagsCollection } = getScopedCollections(userId, scope)
+    const [tasks, lists, tags] = await readUserDataFromServer(userId, scope)
 
-    let tasksDeleted = 0
-    let listsDeleted = 0
-    let tagsDeleted = 0
-
-    // タスクを削除
-    const tasksDocs = await getDocs(tasksCollection)
-    if (!tasksDocs.empty) {
-      for (let i = 0; i < tasksDocs.docs.length; i += BATCH_SIZE) {
+    for (const { docs } of [tasks, lists, tags]) {
+      for (let i = 0; i < docs.length; i += BATCH_SIZE) {
         const batch = writeBatch(db)
-        const chunk = tasksDocs.docs.slice(i, i + BATCH_SIZE)
-        for (const docSnap of chunk) {
+        for (const docSnap of docs.slice(i, i + BATCH_SIZE)) {
           batch.delete(docSnap.ref)
         }
         await batch.commit()
       }
-      tasksDeleted = tasksDocs.docs.length
-    }
-
-    // リストを削除
-    const listsDocs = await getDocs(listsCollection)
-    if (!listsDocs.empty) {
-      for (let i = 0; i < listsDocs.docs.length; i += BATCH_SIZE) {
-        const batch = writeBatch(db)
-        const chunk = listsDocs.docs.slice(i, i + BATCH_SIZE)
-        for (const docSnap of chunk) {
-          batch.delete(docSnap.ref)
-        }
-        await batch.commit()
-      }
-      listsDeleted = listsDocs.docs.length
-    }
-
-    // タグを削除
-    const tagsDocs = await getDocs(tagsCollection)
-    if (!tagsDocs.empty) {
-      for (let i = 0; i < tagsDocs.docs.length; i += BATCH_SIZE) {
-        const batch = writeBatch(db)
-        const chunk = tagsDocs.docs.slice(i, i + BATCH_SIZE)
-        for (const docSnap of chunk) {
-          batch.delete(docSnap.ref)
-        }
-        await batch.commit()
-      }
-      tagsDeleted = tagsDocs.docs.length
     }
 
     return {
       success: true,
-      tasksDeleted,
-      listsDeleted,
-      tagsDeleted,
+      tasksDeleted: tasks.docs.length,
+      listsDeleted: lists.docs.length,
+      tagsDeleted: tags.docs.length,
     }
   } catch (error) {
     return {
@@ -304,17 +268,20 @@ export interface ExportData {
   tags: unknown[]
 }
 
+function readUserDataFromServer(userId: string, scope?: ImportScope) {
+  const { tasksCollection, listsCollection, tagsCollection } = getScopedCollections(userId, scope)
+  return Promise.all([
+    getDocsFromServer(tasksCollection),
+    getDocsFromServer(listsCollection),
+    getDocsFromServer(tagsCollection),
+  ])
+}
+
 /**
  * ユーザーの全データをエクスポート
  */
 export async function exportUserData(userId: string, scope?: ImportScope): Promise<ExportData> {
-  const { tasksCollection, listsCollection, tagsCollection } = getScopedCollections(userId, scope)
-
-  const [tasksDocs, listsDocs, tagsDocs] = await Promise.all([
-    getDocs(tasksCollection),
-    getDocs(listsCollection),
-    getDocs(tagsCollection),
-  ])
+  const [tasksDocs, listsDocs, tagsDocs] = await readUserDataFromServer(userId, scope)
 
   const tasks = tasksDocs.docs.map((doc) => ({
     id: doc.id,

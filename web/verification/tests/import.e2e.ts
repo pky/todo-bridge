@@ -26,6 +26,9 @@ test('データタブで取り込んだリストとタグ付きタスクを個�
   await browser.route(`${functions}/refreshSmartListCounts`, async (route) => {
     await route.fulfill({ headers, json: { data: { today: 0, tomorrow: 0, overdue: 0, thisWeek: 0, noDate: 1 } } })
   })
+  await browser.route(`${functions}/listSpaceBackups`, async (route) => {
+    await route.fulfill({ headers, json: { data: { backups: [] } } })
+  })
   await browser.route(`${functions}/getGoogleCalendarServiceConfig`, async (route) => {
     await route.fulfill({ headers, json: { data: { serviceAccountEmail: '' } } })
   })

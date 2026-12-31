@@ -272,7 +272,10 @@ async function getConfirmedScope(userId: string) {
     throw new Error(spaceConfirmationError)
   }
   const { currentSpaceId: spaceId, useLegacyPath, initialized } = spaceStore
-  if (!initialized || authStore.user?.uid !== userId || (!useLegacyPath && !spaceId)) {
+  if (useLegacyPath) {
+    throw new Error('スペースの準備が終わっていません。ページを読み直してから、もう一度お試しください。')
+  }
+  if (!initialized || authStore.user?.uid !== userId || !spaceId) {
     throw new Error(spaceConfirmationError)
   }
   return { spaceId, useLegacyPath }
@@ -308,6 +311,8 @@ async function handleImport(): Promise<void> {
       return
     }
 
+    selectedFile.value = null
+    if (fileInput.value) fileInput.value.value = ''
     await reloadScopedData()
   } catch (error) {
     maintenanceError.value = error instanceof Error ? error.message : 'ファイルの読み込みに失敗しました'
@@ -349,7 +354,7 @@ async function handleClear(): Promise<void> {
 
   try {
     const scope = await getConfirmedScope(userId)
-    if (!confirm('現在のスペース内のデータをすべて削除しますか？この操作は取り消せません。')) return
+    if (!confirm(`「${currentSpaceName.value}」のデータをすべて削除しますか？この操作は取り消せません。`)) return
 
     clearResult.value = null
     importResult.value = null
@@ -369,7 +374,8 @@ async function handleClear(): Promise<void> {
 }
 
 async function handleRunDataMigration(): Promise<void> {
-  if (!authStore.user || migrating.value) return
+  const userId = authStore.user?.uid
+  if (!userId || migrating.value) return
   if (!confirm('現在のスペースの全タスクに deleted: false と parentId: null を補完します。続行しますか？')) return
 
   migrating.value = true
@@ -377,8 +383,8 @@ async function handleRunDataMigration(): Promise<void> {
   migrationMessage.value = '更新を開始しています...'
 
   try {
-    await spaceStore.initSpace()
-    const tasksRef = spaceStore.getCollectionRef('tasks')
+    const scope = await getConfirmedScope(userId)
+    const tasksRef = collection(db, 'spaces', scope.spaceId, 'tasks')
     const snapshot = await getDocs(tasksRef)
 
     migrationMessage.value = `総タスク数: ${snapshot.size}`
@@ -424,11 +430,7 @@ async function handleRunDataMigration(): Promise<void> {
       await batch.commit()
     }
 
-    const migrateResponse = await migrateTaskCounts({
-      userId: authStore.user.uid,
-      spaceId: spaceStore.currentSpaceId,
-      useLegacyPath: spaceStore.useLegacyPath,
-    })
+    const migrateResponse = await migrateTaskCounts({ userId, ...scope })
 
     migrationMessage.value = `完了: 補完 ${updatedCount}件 / 既存 ${skippedCount}件 / タスク数更新 ${migrateResponse.data.listsUpdated}件`
     await reloadScopedData()
@@ -966,6 +968,11 @@ async function handleRunDataMigration(): Promise<void> {
             >
               {{ selectedFile ? selectedFile.name : 'RTMエクスポートJSONを選択' }}
             </button>
+            <ul class="list-disc list-inside space-y-1 text-sm text-fg-subtle">
+              <li>大量のデータのインポートには時間がかかります</li>
+              <li>リピートタスクは現在サポートしていません</li>
+              <li>インポート中はブラウザを閉じないでください</li>
+            </ul>
 
             <div v-if="importing && progress" class="space-y-2">
               <div class="flex items-center justify-between text-xs text-fg-subtle">
