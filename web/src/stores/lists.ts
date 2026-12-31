@@ -251,7 +251,7 @@ export const useListsStore = defineStore('lists', () => {
         
         const duplicateIds = duplicateInboxes.map(l => l.id)
         lists.value = lists.value.filter((l) => !duplicateIds.includes(l.id))
-      } else if (inboxes.length === 0) {
+      } else if (inboxes.length === 0 && !(snapshot.empty && snapshot.metadata?.fromCache)) {
         // Inboxがなければ作成
         await createList({ name: 'Inbox' })
         if (!isCurrentSubscription(userId, generation)) return
