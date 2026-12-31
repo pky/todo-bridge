@@ -165,10 +165,16 @@ export async function runDailyBackup(): Promise<{ success: true; results: Backup
   let failedCount = 0
 
   // 旧データ側の障害で今のデータが欠けないように、スペースを先に保存する
-  const spacesSnapshot = await db.collection('spaces').get()
+  let spaceDocs: FirebaseFirestore.QueryDocumentSnapshot[] = []
+  try {
+    spaceDocs = (await db.collection('spaces').get()).docs
+  } catch (error) {
+    failedCount++
+    console.error('Failed to list spaces:', error)
+  }
   let spacesCount = 0
 
-  for (const space of spacesSnapshot.docs) {
+  for (const space of spaceDocs) {
     try {
       const counts = await backupSpace(space, today)
       await cleanupOldBackups(`spaces/${space.id}`)

@@ -195,6 +195,15 @@ for (const [label, failure, directory] of [
   })
 }
 
+test('スペース一覧の取得が失敗しても旧ユーザーデータを保存してからエラーにする', async t => {
+  const read = setup(t, {
+    documents: { 'users/u1': {}, 'spaces/blue': {} },
+    failRead: 'spaces',
+  })
+  await assert.rejects(runDailyBackup(), Error)
+  assert.equal(read('u1').userId, 'u1')
+})
+
 for (const directory of ['spaces/blue', 'u1']) {
   test(`${directory} では当日を含む7日分のバックアップを残し、それより古い日付の JSON だけを削除する`, async t => {
     const prefix = `backups/${directory}/`
